@@ -275,6 +275,24 @@ async def resolve_stock_filter_scope(
     return [], False
 
 
+async def resolve_attached_user_filter_scope(
+    session: AsyncSession,
+    company_id: int,
+    user_id: int,
+    permissions: set[str] | list[str],
+    *,
+    attached_user_ids: list[int] | None,
+    all_users: bool,
+) -> tuple[list[int] | None, bool]:
+    if "dashboard.read_all" in permissions:
+        return attached_user_ids, all_users
+    defaults = await get_regos_defaults(session, company_id, user_id=user_id)
+    attached_user = defaults.get("attached_user")
+    if attached_user and attached_user.get("id"):
+        return [int(attached_user["id"])], False
+    return [], False
+
+
 def _default_option_id(defaults: dict[str, Any], key: str) -> int | None:
     option = defaults.get(key)
     if not isinstance(option, dict):

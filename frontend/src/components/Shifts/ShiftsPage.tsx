@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PaymentCreateModal } from "@/components/Payments/PaymentCreateModal";
 import { ShiftAddOperationModal } from "@/components/Shifts/ShiftAddOperationModal";
+import { ShiftOpenModal } from "@/components/Shifts/ShiftOpenModal";
 import { Button } from "@/components/posui/Button";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -14,7 +15,6 @@ import {
   fetchEmployeeDebt,
   fetchShift,
   fetchShifts,
-  openShift,
 } from "@/lib/shifts-api";
 import { fetchUsers } from "@/lib/users-api";
 import { formatAuthError, useAuth } from "@/store/auth";
@@ -111,9 +111,6 @@ export function ShiftsPage() {
   const [paymentModal, setPaymentModal] = useState(false);
   const [detail, setDetail] = useState<Shift | null>(null);
 
-  const [openAmounts, setOpenAmounts] = useState<Record<number, string>>({});
-  const [openNotes, setOpenNotes] = useState("");
-  const [openForUserId, setOpenForUserId] = useState<number | "">("");
   const [closeAmounts, setCloseAmounts] = useState<Record<number, string>>({});
   const [closeNotes, setCloseNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -178,15 +175,7 @@ export function ShiftsPage() {
     if (!token || !canAccess) return;
     void fetchPaymentTypes(token)
       .then((res) => {
-        const currencies = cashCurrenciesFromPaymentTypes(res.payment_types);
-        setCashCurrencies(currencies);
-        setOpenAmounts((prev) => {
-          const next: Record<number, string> = {};
-          for (const c of currencies) {
-            next[c.id] = prev[c.id] ?? "0";
-          }
-          return next;
-        });
+        setCashCurrencies(cashCurrenciesFromPaymentTypes(res.payment_types));
       })
       .catch(() => setCashCurrencies([]));
   }, [canAccess, token]);
@@ -244,37 +233,6 @@ export function ShiftsPage() {
     setCloseAmounts(next);
     setDetail(shift);
     setCloseModal(true);
-  };
-
-  const handleOpen = async () => {
-    if (!token) return;
-    const amounts = cashCurrencies.map((c) => ({
-      currency_id: c.id,
-      amount: toNumber(openAmounts[c.id] ?? "0"),
-    }));
-    if (!amounts.length) {
-      setError(t("shifts.noCashCurrencies", "No cash currencies available."));
-      return;
-    }
-    if (amounts.some((row) => row.amount < 0 || !Number.isFinite(row.amount))) return;
-    setSaving(true);
-    setError("");
-    try {
-      await openShift(token, {
-        amounts,
-        notes: openNotes.trim() || null,
-        user_id: openForUserId === "" ? null : openForUserId,
-      });
-      setOpenModal(false);
-      setOpenNotes("");
-      setOpenForUserId("");
-      setOpenAmounts(Object.fromEntries(cashCurrencies.map((c) => [c.id, "0"])));
-      await reload();
-    } catch (err) {
-      setError(formatAuthError(err) || t("shifts.saveError", "Failed to save shift"));
-    } finally {
-      setSaving(false);
-    }
   };
 
   const handleClose = async () => {
@@ -517,83 +475,16 @@ export function ShiftsPage() {
         )}
       </div>
 
-      {openModal ? (
-        <div className={styles.modalOverlay} onClick={() => !saving && setOpenModal(false)}>
-          <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalTitle}>{t("shifts.open", "Open shift")}</div>
-            <div className={styles.formGrid}>
-              {isMaster ? (
-                <label className={styles.fieldLabel}>
-                  {t("shifts.employee", "Employee")}
-                  <select
-                    className={styles.select}
-                    value={openForUserId === "" ? "" : String(openForUserId)}
-                    onChange={(e) =>
-                      setOpenForUserId(e.target.value ? Number(e.target.value) : "")
-                    }
-                  >
-                    <option value="">{t("shifts.openForMe", "Myself")}</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.display_name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <div className={styles.fieldLabel}>
-                {t("shifts.startAmount", "Starting cash")}
-                {cashCurrencies.length === 0 ? (
-                  <div className={styles.muted}>
-                    {t("shifts.noCashCurrencies", "No cash currencies available.")}
-                  </div>
-                ) : (
-                  <div className={styles.currencyAmountList}>
-                    {cashCurrencies.map((c) => (
-                      <label key={c.id} className={styles.currencyAmountRow}>
-                        <span>{c.code_chr || c.name}</span>
-                        <input
-                          className={styles.input}
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={openAmounts[c.id] ?? "0"}
-                          onChange={(e) =>
-                            setOpenAmounts((prev) => ({
-                              ...prev,
-                              [c.id]: e.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <label className={styles.fieldLabel}>
-                {t("shifts.notes", "Notes")}
-                <textarea
-                  className={styles.textarea}
-                  value={openNotes}
-                  onChange={(e) => setOpenNotes(e.target.value)}
-                />
-              </label>
-            </div>
-            <div className={styles.modalActions}>
-              <Button type="button" variant="secondary" disabled={saving} onClick={() => setOpenModal(false)}>
-                {t("common.cancel", "Cancel")}
-              </Button>
-              <Button
-                type="button"
-                disabled={saving || cashCurrencies.length === 0}
-                onClick={() => void handleOpen()}
-              >
-                {t("shifts.open", "Open shift")}
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <ShiftOpenModal
+        open={openModal}
+        onClose={() => setOpenModal(false)}
+        onOpened={() => {
+          setOpenModal(false);
+          void reload();
+        }}
+        showEmployeePicker={isMaster}
+        users={users}
+      />
 
       {closeModal && activeShift ? (
         <div

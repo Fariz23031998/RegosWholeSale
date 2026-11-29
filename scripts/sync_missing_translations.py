@@ -417,7 +417,8 @@ NEW_TJ: dict[str, str] = {
     "users.form.validationLoginFormat": (
         "Логин наметавонад @ дошта бошад. Барои суроғаҳои почта воридшавии почтаро истифода баред."
     ),
-    "users.permissions.codes.dashboard.read": "Дидани панел",
+    "users.permissions.codes.dashboard.read_own": "Дидани панели худ",
+    "users.permissions.codes.dashboard.read_all": "Дидани панели ҳамаи корбарон",
     "users.permissions.codes.documents.print": "Чопи ҳуҷҷатҳо",
     "users.permissions.codes.pos.access": "Дастрасӣ ба POS",
     "users.permissions.codes.pos.apply_discount": "Татбиқи тахфиф",
@@ -433,7 +434,8 @@ NEW_TJ: dict[str, str] = {
     "users.permissions.codes.settings.manage": "Идоракунии танзимот",
     "users.permissions.codes.users.manage": "Идоракунии корбарон",
     "users.permissions.column.permission": "Иҷозат",
-    "users.permissions.descriptions.dashboard.read": "Дидани таҳлили панел",
+    "users.permissions.descriptions.dashboard.read_own": "Дидани таҳлили панел танҳо барои фурӯшҳои худ",
+    "users.permissions.descriptions.dashboard.read_all": "Дидани таҳлили панел барои ҳамаи кормандон",
     "users.permissions.descriptions.documents.print": "Чопи чекҳо, ҳисобномаҳо ва ҳуҷҷатҳо",
     "users.permissions.descriptions.pos.access": "Дастрасӣ ба терминали POS",
     "users.permissions.descriptions.pos.apply_discount": "Татбиқи тахфифҳо дар фурӯшҳо",

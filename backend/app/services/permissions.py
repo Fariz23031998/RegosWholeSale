@@ -30,7 +30,8 @@ PERMISSION_CODES = [
     ("labels.manage_print_settings", "Change label print settings for every user"),
     ("shifts.manage", "Manage all employees' cash shifts and operations"),
     ("shifts.manage_own", "Manage own cash shifts and operations"),
-    ("dashboard.read", "View dashboard analytics"),
+    ("dashboard.read_own", "View dashboard analytics for your own sales only"),
+    ("dashboard.read_all", "View dashboard analytics for every employee"),
     ("settings.manage", "Manage company and user settings"),
     ("users.manage", "Manage users, permissions, and schedules"),
     ("stock.item_info", "View item passport, balances, and history"),
@@ -69,10 +70,13 @@ PERMISSION_CODES = [
     ("return_to_partner.lock", "Lock returns to partner documents"),
     ("return_to_partner.unlock", "Unlock returns to partner documents"),
     # Legacy — seeded for migration compatibility; not in ROLE_DEFAULTS
+    ("dashboard.read", "View dashboard analytics"),
     ("pos.override_regos", "Override warehouse, price type, and partner on sell screen"),
 ]
 
 LEGACY_OVERRIDE_REGOS = "pos.override_regos"
+LEGACY_DASHBOARD_READ = "dashboard.read"
+LEGACY_PERMISSION_CODES = {LEGACY_OVERRIDE_REGOS, LEGACY_DASHBOARD_READ}
 SPLIT_OVERRIDE_PERMISSIONS = (
     "pos.change_warehouse",
     "pos.change_price_type",
@@ -80,12 +84,13 @@ SPLIT_OVERRIDE_PERMISSIONS = (
     "pos.change_currency",
 )
 POS_CONTEXT_CHANGE_PERMISSIONS = SPLIT_OVERRIDE_PERMISSIONS
+DASHBOARD_READ_PERMISSIONS = ("dashboard.read_own", "dashboard.read_all")
 
 ALL_PERMISSION_CODES = {code for code, _ in PERMISSION_CODES}
 
 ROLE_DEFAULTS: dict[UserRole, set[str]] = {
-    UserRole.owner: {code for code, _ in PERMISSION_CODES if code != LEGACY_OVERRIDE_REGOS},
-    UserRole.admin: {code for code, _ in PERMISSION_CODES if code != LEGACY_OVERRIDE_REGOS},
+    UserRole.owner: {code for code, _ in PERMISSION_CODES if code not in LEGACY_PERMISSION_CODES},
+    UserRole.admin: {code for code, _ in PERMISSION_CODES if code not in LEGACY_PERMISSION_CODES},
     UserRole.employee: {
         "pos.access",
         "sales.read",
@@ -169,13 +174,25 @@ def _expand_legacy_override(stored_codes: set[str]) -> set[str]:
     return expanded
 
 
+def _expand_legacy_dashboard_read(stored_codes: set[str]) -> set[str]:
+    if LEGACY_DASHBOARD_READ not in stored_codes:
+        return stored_codes
+    expanded = stored_codes - {LEGACY_DASHBOARD_READ}
+    expanded.add("dashboard.read_all")
+    return expanded
+
+
+def _expand_legacy_permissions(stored_codes: set[str]) -> set[str]:
+    return _expand_legacy_dashboard_read(_expand_legacy_override(stored_codes))
+
+
 def get_user_permission_rules(user: User) -> list[dict[str, str]]:
     if user.role in (UserRole.owner, UserRole.admin):
         return []
     return [
         {"code": link.permission.code, "effect": link.effect.value}
         for link in user.extra_permissions
-        if link.permission.code != LEGACY_OVERRIDE_REGOS
+        if link.permission.code not in LEGACY_PERMISSION_CODES
     ]
 
 
@@ -193,8 +210,8 @@ def effective_permission_codes(user: User) -> set[str]:
         else:
             denies.add(code)
 
-    allows = _expand_legacy_override(allows)
-    denies = _expand_legacy_override(denies)
+    allows = _expand_legacy_permissions(allows)
+    denies = _expand_legacy_permissions(denies)
     codes |= allows
     codes -= denies
     return codes
@@ -226,7 +243,7 @@ async def set_user_permission_rules(
     for rule in rules:
         code = rule["code"]
         effect = rule["effect"]
-        if code == LEGACY_OVERRIDE_REGOS:
+        if code in LEGACY_PERMISSION_CODES:
             continue
         if code not in by_code:
             from app.core.exceptions import bad_request
@@ -253,8 +270,8 @@ async def set_user_permission_rules(
     if user.role in (UserRole.owner, UserRole.admin):
         return set(ROLE_DEFAULTS[user.role])
     codes = set(ROLE_DEFAULTS.get(user.role, set()))
-    allows = _expand_legacy_override({code for code, effect in normalized.items() if effect == "allow"})
-    denies = _expand_legacy_override({code for code, effect in normalized.items() if effect == "deny"})
+    allows = _expand_legacy_permissions({code for code, effect in normalized.items() if effect == "allow"})
+    denies = _expand_legacy_permissions({code for code, effect in normalized.items() if effect == "deny"})
     codes |= allows
     codes -= denies
     return codes

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser, require_permission
+from app.api.deps import CurrentUser, require_any_permission
 from app.database import get_db
 from app.schemas.dashboard import (
     DashboardOverviewResponse,
@@ -13,8 +13,11 @@ from app.schemas.dashboard import (
 from app.services import regos_out_of_stock as out_of_stock_service
 from app.services import regos_dashboard as regos_dashboard_service
 from app.services import regos_defaults as regos_defaults_service
+from app.services.permissions import DASHBOARD_READ_PERMISSIONS
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+
+_require_dashboard_read = require_any_permission(*DASHBOARD_READ_PERMISSIONS)
 
 
 def _permission_set(current: CurrentUser) -> set[str]:
@@ -38,6 +41,23 @@ async def _scoped_stock_params(
     )
 
 
+async def _scoped_user_params(
+    session: AsyncSession,
+    current: CurrentUser,
+    *,
+    attached_user_ids: list[int] | None,
+    all_users: bool,
+) -> tuple[list[int] | None, bool]:
+    return await regos_defaults_service.resolve_attached_user_filter_scope(
+        session,
+        current.company_id,
+        current.id,
+        _permission_set(current),
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
+    )
+
+
 @router.get("/overview", response_model=DashboardOverviewResponse)
 async def get_dashboard_overview(
     start_date: int | None = Query(default=None),
@@ -46,9 +66,11 @@ async def get_dashboard_overview(
     all_partners: bool = Query(default=True),
     stock_ids: list[int] | None = Query(default=None),
     all_stocks: bool = Query(default=True),
+    attached_user_ids: list[int] | None = Query(default=None),
+    all_users: bool = Query(default=True),
     currency_id: int | None = Query(default=None),
     currency_mode: str = Query(default=regos_dashboard_service.CURRENCY_MODE_ALL),
-    current: CurrentUser = Depends(require_permission("dashboard.read")),
+    current: CurrentUser = Depends(_require_dashboard_read),
     session: AsyncSession = Depends(get_db),
 ) -> DashboardOverviewResponse:
     scoped_stock_ids, scoped_all_stocks = await _scoped_stock_params(
@@ -56,6 +78,12 @@ async def get_dashboard_overview(
         current,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+    )
+    scoped_user_ids, scoped_all_users = await _scoped_user_params(
+        session,
+        current,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     data = await regos_dashboard_service.get_dashboard_overview(
         session,
@@ -67,6 +95,8 @@ async def get_dashboard_overview(
         all_partners=all_partners,
         stock_ids=scoped_stock_ids,
         all_stocks=scoped_all_stocks,
+        attached_user_ids=scoped_user_ids,
+        all_users=scoped_all_users,
         currency_id=currency_id,
         currency_mode=currency_mode,
     )
@@ -81,9 +111,11 @@ async def get_dashboard_stats(
     all_partners: bool = Query(default=True),
     stock_ids: list[int] | None = Query(default=None),
     all_stocks: bool = Query(default=True),
+    attached_user_ids: list[int] | None = Query(default=None),
+    all_users: bool = Query(default=True),
     currency_id: int | None = Query(default=None),
     currency_mode: str = Query(default=regos_dashboard_service.CURRENCY_MODE_ALL),
-    current: CurrentUser = Depends(require_permission("dashboard.read")),
+    current: CurrentUser = Depends(_require_dashboard_read),
     session: AsyncSession = Depends(get_db),
 ) -> DashboardStatsResponse:
     scoped_stock_ids, scoped_all_stocks = await _scoped_stock_params(
@@ -91,6 +123,12 @@ async def get_dashboard_stats(
         current,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+    )
+    scoped_user_ids, scoped_all_users = await _scoped_user_params(
+        session,
+        current,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     data = await regos_dashboard_service.get_dashboard_stats(
         session,
@@ -102,6 +140,8 @@ async def get_dashboard_stats(
         all_partners=all_partners,
         stock_ids=scoped_stock_ids,
         all_stocks=scoped_all_stocks,
+        attached_user_ids=scoped_user_ids,
+        all_users=scoped_all_users,
         currency_id=currency_id,
         currency_mode=currency_mode,
     )
@@ -116,9 +156,11 @@ async def get_dashboard_products(
     all_partners: bool = Query(default=True),
     stock_ids: list[int] | None = Query(default=None),
     all_stocks: bool = Query(default=True),
+    attached_user_ids: list[int] | None = Query(default=None),
+    all_users: bool = Query(default=True),
     currency_id: int | None = Query(default=None),
     currency_mode: str = Query(default=regos_dashboard_service.CURRENCY_MODE_ALL),
-    current: CurrentUser = Depends(require_permission("dashboard.read")),
+    current: CurrentUser = Depends(_require_dashboard_read),
     session: AsyncSession = Depends(get_db),
 ) -> DashboardProductsResponse:
     scoped_stock_ids, scoped_all_stocks = await _scoped_stock_params(
@@ -126,6 +168,12 @@ async def get_dashboard_products(
         current,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+    )
+    scoped_user_ids, scoped_all_users = await _scoped_user_params(
+        session,
+        current,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     data = await regos_dashboard_service.get_dashboard_products(
         session,
@@ -137,6 +185,8 @@ async def get_dashboard_products(
         all_partners=all_partners,
         stock_ids=scoped_stock_ids,
         all_stocks=scoped_all_stocks,
+        attached_user_ids=scoped_user_ids,
+        all_users=scoped_all_users,
         currency_id=currency_id,
         currency_mode=currency_mode,
     )
@@ -151,9 +201,11 @@ async def get_dashboard_discounted_products(
     all_partners: bool = Query(default=True),
     stock_ids: list[int] | None = Query(default=None),
     all_stocks: bool = Query(default=True),
+    attached_user_ids: list[int] | None = Query(default=None),
+    all_users: bool = Query(default=True),
     currency_id: int | None = Query(default=None),
     currency_mode: str = Query(default=regos_dashboard_service.CURRENCY_MODE_ALL),
-    current: CurrentUser = Depends(require_permission("dashboard.read")),
+    current: CurrentUser = Depends(_require_dashboard_read),
     session: AsyncSession = Depends(get_db),
 ) -> DashboardProductsResponse:
     scoped_stock_ids, scoped_all_stocks = await _scoped_stock_params(
@@ -161,6 +213,12 @@ async def get_dashboard_discounted_products(
         current,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+    )
+    scoped_user_ids, scoped_all_users = await _scoped_user_params(
+        session,
+        current,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     data = await regos_dashboard_service.get_dashboard_discounted_products(
         session,
@@ -172,6 +230,8 @@ async def get_dashboard_discounted_products(
         all_partners=all_partners,
         stock_ids=scoped_stock_ids,
         all_stocks=scoped_all_stocks,
+        attached_user_ids=scoped_user_ids,
+        all_users=scoped_all_users,
         currency_id=currency_id,
         currency_mode=currency_mode,
     )
@@ -186,9 +246,11 @@ async def get_dashboard_payments(
     all_partners: bool = Query(default=True),
     stock_ids: list[int] | None = Query(default=None),
     all_stocks: bool = Query(default=True),
+    attached_user_ids: list[int] | None = Query(default=None),
+    all_users: bool = Query(default=True),
     currency_id: int | None = Query(default=None),
     currency_mode: str = Query(default=regos_dashboard_service.CURRENCY_MODE_ALL),
-    current: CurrentUser = Depends(require_permission("dashboard.read")),
+    current: CurrentUser = Depends(_require_dashboard_read),
     session: AsyncSession = Depends(get_db),
 ) -> DashboardPaymentsResponse:
     scoped_stock_ids, scoped_all_stocks = await _scoped_stock_params(
@@ -196,6 +258,12 @@ async def get_dashboard_payments(
         current,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+    )
+    scoped_user_ids, scoped_all_users = await _scoped_user_params(
+        session,
+        current,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     data = await regos_dashboard_service.get_dashboard_payments(
         session,
@@ -207,6 +275,8 @@ async def get_dashboard_payments(
         all_partners=all_partners,
         stock_ids=scoped_stock_ids,
         all_stocks=scoped_all_stocks,
+        attached_user_ids=scoped_user_ids,
+        all_users=scoped_all_users,
         currency_id=currency_id,
         currency_mode=currency_mode,
     )
@@ -217,7 +287,7 @@ async def get_dashboard_payments(
 async def get_dashboard_out_of_stock(
     stock_ids: list[int] | None = Query(default=None),
     all_stocks: bool = Query(default=True),
-    current: CurrentUser = Depends(require_permission("dashboard.read")),
+    current: CurrentUser = Depends(_require_dashboard_read),
     session: AsyncSession = Depends(get_db),
 ) -> DashboardOutOfStockResponse:
     scoped_stock_ids, scoped_all_stocks = await _scoped_stock_params(

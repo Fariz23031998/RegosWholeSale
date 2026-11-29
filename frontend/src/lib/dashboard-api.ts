@@ -178,6 +178,8 @@ export type DashboardQueryParams = {
   stock_ids?: number[];
   all_partners?: boolean;
   partner_ids?: number[];
+  all_users?: boolean;
+  attached_user_ids?: number[];
   currency_id?: number;
   currency_mode?: DashboardCurrencyMode;
 };
@@ -305,6 +307,8 @@ export function resolveDashboardQueryParams(
     stockIds: number[];
     allPartners: boolean;
     partnerIds: number[];
+    allUsers?: boolean;
+    userIds?: number[];
     currencyFilter?: DashboardCurrencyFilter | null;
   },
 ): DashboardQueryParams {
@@ -323,6 +327,16 @@ export function resolveDashboardQueryParams(
     params.all_partners = false;
     if (filters.partnerIds.length > 0) {
       params.partner_ids = filters.partnerIds;
+    }
+  }
+  if (filters.allUsers !== undefined) {
+    if (filters.allUsers) {
+      params.all_users = true;
+    } else {
+      params.all_users = false;
+      if ((filters.userIds?.length ?? 0) > 0) {
+        params.attached_user_ids = filters.userIds;
+      }
     }
   }
   if (filters.currencyFilter) {
@@ -344,6 +358,7 @@ export function serializeDashboardQueryParams(
   if (params.end_date !== undefined) parts.push(`ed:${params.end_date}`);
   if (params.all_stocks !== undefined) parts.push(`as:${params.all_stocks}`);
   if (params.all_partners !== undefined) parts.push(`ap:${params.all_partners}`);
+  if (params.all_users !== undefined) parts.push(`au:${params.all_users}`);
   if (params.performed !== undefined) parts.push(`pf:${params.performed}`);
   if (params.currency_id !== undefined) parts.push(`ci:${params.currency_id}`);
   if (params.currency_mode !== undefined) parts.push(`cm:${params.currency_mode}`);
@@ -354,6 +369,9 @@ export function serializeDashboardQueryParams(
   }
   if (params.partner_ids?.length) {
     parts.push(`pa:${[...params.partner_ids].sort((a, b) => a - b).join(",")}`);
+  }
+  if (params.attached_user_ids?.length) {
+    parts.push(`uu:${[...params.attached_user_ids].sort((a, b) => a - b).join(",")}`);
   }
   return parts.join("|");
 }
@@ -441,6 +459,14 @@ function buildDashboardSearch(
   if (params.partner_ids?.length) {
     for (const partnerId of params.partner_ids) {
       search.append("partner_ids", String(partnerId));
+    }
+  }
+  if (params.all_users !== undefined) {
+    search.set("all_users", params.all_users ? "true" : "false");
+  }
+  if (params.attached_user_ids?.length) {
+    for (const userId of params.attached_user_ids) {
+      search.append("attached_user_ids", String(userId));
     }
   }
   if (params.currency_id !== undefined) {

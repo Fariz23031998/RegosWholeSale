@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { PaymentCreateModal } from "@/components/Payments/PaymentCreateModal";
 import { ShiftAddOperationModal } from "@/components/Shifts/ShiftAddOperationModal";
+import { ShiftOpenModal } from "@/components/Shifts/ShiftOpenModal";
 import { Button } from "@/components/posui/Button";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -61,6 +62,7 @@ export function CurrentShiftModal({ open, onClose }: CurrentShiftModalProps) {
   const canCreatePayment = can("payments.create");
   const [shift, setShift] = useState<Shift | null>(null);
   const [loading, setLoading] = useState(false);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [cashCurrencies, setCashCurrencies] = useState<RegosCurrencyOption[]>([]);
   const [opModal, setOpModal] = useState(false);
@@ -83,10 +85,15 @@ export function CurrentShiftModal({ open, onClose }: CurrentShiftModalProps) {
   }, [t, token]);
 
   useEffect(() => {
-    if (!open || !token) return;
+    if (!open || !token) {
+      setReady(false);
+      return;
+    }
     let cancelled = false;
+    setReady(false);
     setLoading(true);
     setError("");
+    setShift(null);
     void fetchCurrentShift(token)
       .then((current) => {
         if (!cancelled) setShift(current);
@@ -100,7 +107,10 @@ export function CurrentShiftModal({ open, onClose }: CurrentShiftModalProps) {
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setReady(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -164,6 +174,29 @@ export function CurrentShiftModal({ open, onClose }: CurrentShiftModalProps) {
 
   if (!open) return null;
 
+  if (!ready || (loading && !shift)) {
+    return (
+      <div className={styles.modalOverlay} onClick={onClose}>
+        <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+          <div className={styles.muted}>{t("common.loading", "Loading…")}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!error && !shift) {
+    return (
+      <ShiftOpenModal
+        open
+        onClose={onClose}
+        onOpened={(opened) => {
+          setShift(opened);
+          void reload();
+        }}
+      />
+    );
+  }
+
   const detailRows =
     shift?.expected_preview?.by_currency?.length
       ? shift.expected_preview.by_currency.map((row) => ({
@@ -200,12 +233,7 @@ export function CurrentShiftModal({ open, onClose }: CurrentShiftModalProps) {
             <div className={styles.muted}>{t("common.loading", "Loading…")}</div>
           ) : error ? (
             <div className={styles.error}>{error}</div>
-          ) : !shift ? (
-            <div className={styles.muted}>
-              {t("shifts.noOpen", "No open shift")}{" "}
-              <Link to="/shifts">{t("shifts.openCta", "Open shift")}</Link>
-            </div>
-          ) : (
+          ) : shift ? (
             <>
               <div className={styles.muted}>
                 {t("shifts.openedAt", "Opened")}: {formatDateTime(shift.opened_at)}
@@ -277,7 +305,7 @@ export function CurrentShiftModal({ open, onClose }: CurrentShiftModalProps) {
                 </div>
               </div>
             </>
-          )}
+          ) : null}
 
           <div className={styles.modalActions}>
             {isOpenShift ? (

@@ -22,6 +22,7 @@ FULL_DEFAULTS = {
     "firm": {"id": 55, "name": "Main firm"},
     "payment_category": {"id": 66, "name": "Sales income"},
     "refund_payment_category": {"id": 77, "name": "Sales refund"},
+    "attached_user": {"id": 7, "name": "Cashier One"},
 }
 
 UZS = {"id": 44, "name": "UZS", "code_chr": "UZS", "exchange_rate": 1}
@@ -1182,7 +1183,9 @@ async def _employee_headers(
     owner_headers: dict,
     *,
     login: str = "dashboard-scoped",
+    permission_codes: list[str] | None = None,
 ) -> dict:
+    codes = permission_codes or ["dashboard.read_all"]
     await client.post(
         "/api/v1/users",
         headers=owner_headers,
@@ -1191,7 +1194,7 @@ async def _employee_headers(
             "password": "employee123",
             "display_name": "Dashboard Scoped",
             "role": "employee",
-            "permission_rules": [{"code": "dashboard.read", "effect": "allow"}],
+            "permission_rules": [{"code": code, "effect": "allow"} for code in codes],
         },
     )
     emp_login = await client.post(
@@ -1234,3 +1237,202 @@ async def test_dashboard_stats_scoped_to_default_warehouse_without_change_permis
     assert response.status_code == 200
     assert mock_fetch_lists.await_args.kwargs["stock_ids"] == [11]
     assert mock_fetch_lists.await_args.kwargs["all_stocks"] is False
+
+
+@patch("app.services.regos_dashboard.regos_sales_service.fetch_period_operations_batch", new_callable=AsyncMock)
+@patch(
+    "app.services.regos_dashboard.regos_sales_service.fetch_period_document_lists_batch",
+    new_callable=AsyncMock,
+)
+@pytest.mark.asyncio
+async def test_dashboard_stats_scoped_to_own_attached_user_without_read_all(
+    mock_fetch_lists: AsyncMock,
+    mock_fetch_operations: AsyncMock,
+    client: AsyncClient,
+) -> None:
+    mock_fetch_lists.return_value = (
+        {
+            "documents": [
+                {
+                    "id": 1001,
+                    "code": "WS-1001",
+                    "date": 1_717_000_000,
+                    "partner_name": "Walk-in",
+                    "amount": 25000,
+                    "currency": UZS,
+                    "attached_user_id": 7,
+                    "attached_user_name": "Cashier One",
+                },
+                {
+                    "id": 1002,
+                    "code": "WS-1002",
+                    "date": 1_717_000_000,
+                    "partner_name": "Walk-in",
+                    "amount": 10000,
+                    "currency": UZS,
+                    "attached_user_id": 8,
+                    "attached_user_name": "Cashier Two",
+                },
+            ],
+            "next_offset": 0,
+            "total": 2,
+        },
+        {"documents": [], "next_offset": 0, "total": 0},
+        {"documents": [], "next_offset": 0, "total": 0},
+    )
+    mock_fetch_operations.return_value = (
+        [
+            {
+                "document_id": 1001,
+                "item_id": 1,
+                "quantity": 1,
+                "price": 25000,
+                "amount": 25000,
+                "cost_price": 10000,
+            },
+            {
+                "document_id": 1002,
+                "item_id": 2,
+                "quantity": 1,
+                "price": 10000,
+                "amount": 10000,
+                "cost_price": 4000,
+            },
+        ],
+        [],
+    )
+
+    reg = await register_owner(
+        client, email="dashboard-own-user@test.com", company_name="Dashboard Own User Co"
+    )
+    owner_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    await _configure_defaults(client, owner_headers)
+    emp_headers = await _employee_headers(
+        client,
+        owner_headers,
+        login="dashboard-own-user",
+        permission_codes=["dashboard.read_own", "pos.change_warehouse"],
+    )
+
+    response = await client.get(
+        "/api/v1/dashboard/stats",
+        headers=emp_headers,
+        params={"all_users": "true"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["sales_total"] == 25000
+    assert data["sales_count_total"] == 1
+
+
+@patch("app.services.regos_dashboard.regos_sales_service.fetch_period_operations_batch", new_callable=AsyncMock)
+@patch(
+    "app.services.regos_dashboard.regos_sales_service.fetch_period_document_lists_batch",
+    new_callable=AsyncMock,
+)
+@pytest.mark.asyncio
+async def test_dashboard_stats_filters_by_attached_user_ids_with_read_all(
+    mock_fetch_lists: AsyncMock,
+    mock_fetch_operations: AsyncMock,
+    client: AsyncClient,
+) -> None:
+    mock_fetch_lists.return_value = (
+        {
+            "documents": [
+                {
+                    "id": 1001,
+                    "code": "WS-1001",
+                    "date": 1_717_000_000,
+                    "partner_name": "Walk-in",
+                    "amount": 25000,
+                    "currency": UZS,
+                    "attached_user_id": 7,
+                    "attached_user_name": "Cashier One",
+                },
+                {
+                    "id": 1002,
+                    "code": "WS-1002",
+                    "date": 1_717_000_000,
+                    "partner_name": "Walk-in",
+                    "amount": 10000,
+                    "currency": UZS,
+                    "attached_user_id": 8,
+                    "attached_user_name": "Cashier Two",
+                },
+            ],
+            "next_offset": 0,
+            "total": 2,
+        },
+        {"documents": [], "next_offset": 0, "total": 0},
+        {"documents": [], "next_offset": 0, "total": 0},
+    )
+    mock_fetch_operations.return_value = (
+        [
+            {
+                "document_id": 1001,
+                "item_id": 1,
+                "quantity": 1,
+                "price": 25000,
+                "amount": 25000,
+                "cost_price": 10000,
+            },
+            {
+                "document_id": 1002,
+                "item_id": 2,
+                "quantity": 1,
+                "price": 10000,
+                "amount": 10000,
+                "cost_price": 4000,
+            },
+        ],
+        [],
+    )
+
+    reg = await register_owner(
+        client, email="dashboard-filter-user@test.com", company_name="Dashboard Filter User Co"
+    )
+    owner_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    await _configure_defaults(client, owner_headers)
+    emp_headers = await _employee_headers(
+        client,
+        owner_headers,
+        login="dashboard-filter-user",
+        permission_codes=["dashboard.read_all", "pos.change_warehouse"],
+    )
+
+    response = await client.get(
+        "/api/v1/dashboard/stats",
+        headers=emp_headers,
+        params=[("all_users", "false"), ("attached_user_ids", "8")],
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["sales_total"] == 10000
+    assert data["sales_count_total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_dashboard_requires_read_own_or_read_all(client: AsyncClient) -> None:
+    reg = await register_owner(
+        client, email="dashboard-forbidden@test.com", company_name="Dashboard Forbidden Co"
+    )
+    owner_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    await client.post(
+        "/api/v1/users",
+        headers=owner_headers,
+        json={
+            "login": "dashboard-forbidden",
+            "password": "employee123",
+            "display_name": "No Dashboard",
+            "role": "employee",
+            "permission_rules": [{"code": "sales.read", "effect": "allow"}],
+        },
+    )
+    emp_login = await client.post(
+        "/api/v1/auth/login",
+        json={"login": "dashboard-forbidden", "password": "employee123"},
+    )
+    emp_headers = {"Authorization": f"Bearer {emp_login.json()['access_token']}"}
+
+    response = await client.get("/api/v1/dashboard/stats", headers=emp_headers)
+    assert response.status_code == 403

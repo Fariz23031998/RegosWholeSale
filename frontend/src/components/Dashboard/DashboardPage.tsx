@@ -3,7 +3,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { DataTable } from "@/components/DataTable/DataTable";
-import { CalendarRange, Coins, Download, Search, Users, Warehouse } from "lucide-react";
+import { CalendarRange, Coins, Download, Search, UserRound, Users, Warehouse } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -21,6 +21,7 @@ import {
 } from "recharts";
 import { formatAuthError, useAuth } from "@/store/auth";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { useUserScope } from "@/hooks/use-user-scope";
 import { useWarehouseScope } from "@/hooks/use-warehouse-scope";
 import {
   buildDashboardCurrencyFilterOptions,
@@ -55,6 +56,10 @@ import {
   DashboardPartnersModal,
   formatPartnerFilterLabel,
 } from "@/components/Dashboard/DashboardPartnersModal";
+import {
+  DashboardUsersModal,
+  formatUserFilterLabel,
+} from "@/components/Dashboard/DashboardUsersModal";
 import {
   DashboardWarehousesModal,
   formatWarehouseFilterLabel,
@@ -402,17 +407,28 @@ export function DashboardPage() {
     scopedStockFilters,
     warehousesForLabel,
   } = useWarehouseScope();
+  const {
+    canReadAllUsers,
+    defaultAttachedUser,
+    ready: userScopeReady,
+    scopedUserFilters,
+    usersForLabel,
+  } = useUserScope();
   const [periodPreset, setPeriodPreset] = useState<DashboardPeriodPreset>("week");
   const [customRange, setCustomRange] = useState<DashboardCustomRange | null>(null);
   const [periodModalOpen, setPeriodModalOpen] = useState(false);
   const [warehouseModalOpen, setWarehouseModalOpen] = useState(false);
   const [partnerModalOpen, setPartnerModalOpen] = useState(false);
+  const [userModalOpen, setUserModalOpen] = useState(false);
   const [warehouses, setWarehouses] = useState<RegosDefaultOption[]>([]);
   const [partners, setPartners] = useState<RegosDefaultOption[]>([]);
+  const [attachedUsers, setAttachedUsers] = useState<RegosDefaultOption[]>([]);
   const [allStocks, setAllStocks] = useState(true);
   const [selectedStockIds, setSelectedStockIds] = useState<number[]>([]);
   const [allPartners, setAllPartners] = useState(true);
   const [selectedPartnerIds, setSelectedPartnerIds] = useState<number[]>([]);
+  const [allUsers, setAllUsers] = useState(true);
+  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [products, setProducts] = useState<DashboardProductRow[]>([]);
   const [productsTotals, setProductsTotals] = useState<DashboardProductTotals | null>(null);
@@ -469,6 +485,11 @@ export function DashboardPage() {
     [outOfStockAllStocks, outOfStockSelectedStockIds, scopedStockFilters],
   );
 
+  const effectiveUserFilters = useMemo(
+    () => scopedUserFilters({ allUsers, userIds: selectedUserIds }),
+    [allUsers, scopedUserFilters, selectedUserIds],
+  );
+
   const warehouseLabelWarehouses = canChangeWarehouse ? warehouses : warehousesForLabel;
   const warehouseLabelFilters = canChangeWarehouse
     ? { allStocks, stockIds: selectedStockIds }
@@ -476,6 +497,10 @@ export function DashboardPage() {
   const outOfStockLabelFilters = canChangeWarehouse
     ? { allStocks: outOfStockAllStocks, stockIds: outOfStockSelectedStockIds }
     : effectiveOutOfStockFilters;
+  const userLabelUsers = canReadAllUsers ? attachedUsers : usersForLabel;
+  const userLabelFilters = canReadAllUsers
+    ? { allUsers, userIds: selectedUserIds }
+    : effectiveUserFilters;
 
   const queryParams = useMemo(
     () =>
@@ -483,12 +508,15 @@ export function DashboardPage() {
         ...effectiveStockFilters,
         allPartners,
         partnerIds: selectedPartnerIds,
+        allUsers: effectiveUserFilters.allUsers,
+        userIds: effectiveUserFilters.userIds,
         currencyFilter,
       }),
     [
       allPartners,
       currencyFilter,
       effectiveStockFilters,
+      effectiveUserFilters,
       periodParams,
       allPartners ? undefined : selectedPartnerIds,
     ],
@@ -499,13 +527,16 @@ export function DashboardPage() {
     [
       allPartners,
       effectiveStockFilters.allStocks,
+      effectiveUserFilters.allUsers,
       periodParams.start_date,
       periodParams.end_date,
       allPartners ? "" : selectedPartnerIds.join(","),
       effectiveStockFilters.allStocks ? "" : effectiveStockFilters.stockIds.join(","),
+      effectiveUserFilters.allUsers ? "" : effectiveUserFilters.userIds.join(","),
       currencyFilter?.currencyId,
       currencyFilter?.mode,
       warehouseScopeReady,
+      userScopeReady,
     ],
   );
 
@@ -555,6 +586,7 @@ export function DashboardPage() {
     if (!token) {
       setWarehouses([]);
       setPartners([]);
+      setAttachedUsers([]);
       setDefaultsReady(false);
       return;
     }
@@ -579,6 +611,12 @@ export function DashboardPage() {
             current.length > 0 ? current : options.warehouses.map((warehouse) => warehouse.id),
           );
         }
+        if (canReadAllUsers) {
+          setAttachedUsers(options.attached_users);
+          setSelectedUserIds((current) =>
+            current.length > 0 ? current : options.attached_users.map((user) => user.id),
+          );
+        }
         setSelectedPartnerIds((current) =>
           current.length > 0 ? current : options.partners.map((partner) => partner.id),
         );
@@ -598,6 +636,7 @@ export function DashboardPage() {
         if (!cancelled) {
           setWarehouses([]);
           setPartners([]);
+          setAttachedUsers([]);
         }
       })
       .finally(() => {
@@ -607,7 +646,7 @@ export function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [canChangeWarehouse, companyId, token]);
+  }, [canChangeWarehouse, canReadAllUsers, companyId, token]);
 
   useEffect(() => {
     if (!warehouseScopeReady || canChangeWarehouse) return;
@@ -619,7 +658,18 @@ export function DashboardPage() {
     }
   }, [canChangeWarehouse, defaultWarehouse, warehouseScopeReady]);
 
-  const filtersReady = defaultsReady && warehouseScopeReady;
+  useEffect(() => {
+    if (!userScopeReady || canReadAllUsers) return;
+    if (defaultAttachedUser?.id) {
+      setAllUsers(false);
+      setSelectedUserIds([defaultAttachedUser.id]);
+    } else {
+      setAllUsers(false);
+      setSelectedUserIds([]);
+    }
+  }, [canReadAllUsers, defaultAttachedUser, userScopeReady]);
+
+  const filtersReady = defaultsReady && warehouseScopeReady && userScopeReady;
 
   const dashboardDataQuery = useQuery({
     queryKey: ["dashboard", "initial", token, dashboardQueryKey],
@@ -898,7 +948,26 @@ export function DashboardPage() {
           <div className={styles.subtitle}>
             {loading
               ? t("common.loadingFromRegos")
-              : `${formatDashboardPeriodLabel(periodPreset, customRange, t)} · ${formatPartnerFilterLabel(allPartners, selectedPartnerIds, partners, t)} · ${formatWarehouseFilterLabel(warehouseLabelFilters.allStocks, warehouseLabelFilters.stockIds, warehouseLabelWarehouses, t)}`}
+              : [
+                  formatDashboardPeriodLabel(periodPreset, customRange, t),
+                  formatPartnerFilterLabel(allPartners, selectedPartnerIds, partners, t),
+                  formatWarehouseFilterLabel(
+                    warehouseLabelFilters.allStocks,
+                    warehouseLabelFilters.stockIds,
+                    warehouseLabelWarehouses,
+                    t,
+                  ),
+                  canReadAllUsers
+                    ? formatUserFilterLabel(
+                        userLabelFilters.allUsers,
+                        userLabelFilters.userIds,
+                        userLabelUsers,
+                        t,
+                      )
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
           </div>
         </div>
         <div className={styles.filters}>
@@ -955,6 +1024,16 @@ export function DashboardPage() {
               )}
             </span>
           )}
+          {canReadAllUsers ? (
+            <button
+              type="button"
+              className={clsx(styles.filter, styles.filterMenu)}
+              onClick={() => setUserModalOpen(true)}
+            >
+              <UserRound size={14} />
+              {formatUserFilterLabel(allUsers, selectedUserIds, attachedUsers, t)}
+            </button>
+          ) : null}
           {currencyFilterOptions.length > 0 && (
             <label className={clsx(styles.filter, styles.filterMenu, styles.currencyFilter)}>
               <Coins size={14} />
@@ -1015,6 +1094,19 @@ export function DashboardPage() {
           setSelectedPartnerIds(partnerIds);
         }}
       />
+      {canReadAllUsers ? (
+        <DashboardUsersModal
+          open={userModalOpen}
+          onClose={() => setUserModalOpen(false)}
+          users={attachedUsers}
+          allUsers={allUsers}
+          selectedUserIds={selectedUserIds}
+          onApply={({ allUsers: nextAllUsers, userIds }) => {
+            setAllUsers(nextAllUsers);
+            setSelectedUserIds(userIds);
+          }}
+        />
+      ) : null}
       {canChangeWarehouse ? (
         <>
           <DashboardWarehousesModal

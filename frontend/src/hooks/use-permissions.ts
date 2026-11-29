@@ -28,6 +28,10 @@ export function usePermissions() {
       canPrintLabels: () => permissions.includes("labels.print"),
       canManageOwnPrintSettings: () => permissions.includes("labels.manage_own_print_settings"),
       canManagePrintSettings: () => permissions.includes("labels.manage_print_settings"),
+      canAccessDashboard: () =>
+        permissions.includes("dashboard.read_own") || permissions.includes("dashboard.read_all"),
+      canReadOwnDashboard: () => permissions.includes("dashboard.read_own"),
+      canReadAllDashboardUsers: () => permissions.includes("dashboard.read_all"),
     }),
     [permissions],
   );

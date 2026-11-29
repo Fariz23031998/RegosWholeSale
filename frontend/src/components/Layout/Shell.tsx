@@ -130,7 +130,7 @@ const NAV: NavItem[] = [
     to: "/dashboard",
     labelKey: "nav.dashboard",
     icon: LayoutDashboard,
-    permission: "dashboard.read",
+    permission: ["dashboard.read_own", "dashboard.read_all"],
   },
   { kind: "link", to: "/users", labelKey: "nav.users", icon: Users, permission: "users.manage" },
   {

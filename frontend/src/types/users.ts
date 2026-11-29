@@ -78,7 +78,8 @@ const ALL_PERMISSION_CODES = [
   "labels.manage_print_settings",
   "shifts.manage",
   "shifts.manage_own",
-  "dashboard.read",
+  "dashboard.read_own",
+  "dashboard.read_all",
   "settings.manage",
   "users.manage",
   "stock.item_info",
@@ -285,7 +286,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     id: "administration",
     labelKey: "users.permissions.groups.administration",
     fallback: "Administration",
-    codes: ["dashboard.read", "settings.manage", "users.manage"],
+    codes: ["dashboard.read_own", "dashboard.read_all", "settings.manage", "users.manage"],
   },
 ];
 

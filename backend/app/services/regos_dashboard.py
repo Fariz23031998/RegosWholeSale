@@ -45,12 +45,16 @@ def _period_cache_key(
     all_partners: bool,
     stock_ids: list[int] | None,
     all_stocks: bool,
+    attached_user_ids: list[int] | None,
+    all_users: bool,
 ) -> str:
     partners = tuple(sorted(partner_ids or []))
     stocks = tuple(sorted(stock_ids or []))
+    users = tuple(sorted(attached_user_ids or []))
     return (
         f"{company_id}:{user_id}:{start_date}:{end_date}:"
-        f"{int(all_partners)}:{partners}:{int(all_stocks)}:{stocks}"
+        f"{int(all_partners)}:{partners}:{int(all_stocks)}:{stocks}:"
+        f"{int(all_users)}:{users}"
     )
 
 
@@ -176,6 +180,51 @@ def _filter_documents_by_currency(
     return [doc for doc in documents if _currency_key(doc) == currency_id]
 
 
+def _filter_documents_by_attached_users(
+    documents: list[dict[str, Any]],
+    attached_user_ids: set[int],
+) -> list[dict[str, Any]]:
+    return [
+        doc
+        for doc in documents
+        if int(doc.get("attached_user_id") or 0) in attached_user_ids
+    ]
+
+
+def _apply_attached_user_scope(
+    *,
+    documents: list[dict[str, Any]],
+    return_documents: list[dict[str, Any]],
+    payment_documents: list[dict[str, Any]],
+    operations: list[dict[str, Any]],
+    return_operations: list[dict[str, Any]],
+    attached_user_ids: list[int] | None,
+    all_users: bool,
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    if all_users and not attached_user_ids:
+        return documents, return_documents, payment_documents, operations, return_operations
+
+    allowed = set(attached_user_ids or [])
+    if not allowed:
+        return [], [], [], [], []
+
+    documents = _filter_documents_by_attached_users(documents, allowed)
+    return_documents = _filter_documents_by_attached_users(return_documents, allowed)
+    payment_documents = _filter_documents_by_attached_users(payment_documents, allowed)
+
+    sales_doc_ids = {int(doc["id"]) for doc in documents if doc.get("id")}
+    return_doc_ids = {int(doc["id"]) for doc in return_documents if doc.get("id")}
+    operations = _filter_operations_by_document_ids(operations, sales_doc_ids)
+    return_operations = _filter_operations_by_document_ids(return_operations, return_doc_ids)
+    return documents, return_documents, payment_documents, operations, return_operations
+
+
 def _filter_operations_by_document_ids(
     operations: list[dict[str, Any]],
     document_ids: set[int],
@@ -264,6 +313,8 @@ async def get_dashboard_stats(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
     currency_id: int | None = None,
     currency_mode: str = CURRENCY_MODE_ALL,
 ) -> dict[str, Any]:
@@ -282,6 +333,8 @@ async def get_dashboard_stats(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     return _build_dashboard_stats(
         period,
@@ -304,6 +357,8 @@ async def get_dashboard_products(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
     currency_id: int | None = None,
     currency_mode: str = CURRENCY_MODE_ALL,
 ) -> dict[str, Any]:
@@ -322,6 +377,8 @@ async def get_dashboard_products(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     return await _build_dashboard_products(
         session,
@@ -345,6 +402,8 @@ async def get_dashboard_discounted_products(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
     currency_id: int | None = None,
     currency_mode: str = CURRENCY_MODE_ALL,
 ) -> dict[str, Any]:
@@ -363,6 +422,8 @@ async def get_dashboard_discounted_products(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     return await _build_dashboard_products(
         session,
@@ -387,6 +448,8 @@ async def get_dashboard_payments(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
     currency_id: int | None = None,
     currency_mode: str = CURRENCY_MODE_ALL,
 ) -> dict[str, Any]:
@@ -405,6 +468,8 @@ async def get_dashboard_payments(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     return _build_dashboard_payments(
         period,
@@ -425,6 +490,8 @@ async def get_dashboard_overview(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
     currency_id: int | None = None,
     currency_mode: str = CURRENCY_MODE_ALL,
 ) -> dict[str, Any]:
@@ -443,6 +510,8 @@ async def get_dashboard_overview(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     stats = _build_dashboard_stats(
         period,
@@ -987,6 +1056,8 @@ async def _load_period_data_cached(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
 ) -> dict[str, Any]:
     cache_key = _period_cache_key(
         company_id,
@@ -997,6 +1068,8 @@ async def _load_period_data_cached(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     now = time.monotonic()
     cached = _period_cache.get(cache_key)
@@ -1013,6 +1086,8 @@ async def _load_period_data_cached(
         all_partners=all_partners,
         stock_ids=stock_ids,
         all_stocks=all_stocks,
+        attached_user_ids=attached_user_ids,
+        all_users=all_users,
     )
     _period_cache[cache_key] = _CachedPeriod(
         data=data,
@@ -1032,6 +1107,8 @@ async def _load_period_data(
     all_partners: bool = True,
     stock_ids: list[int] | None = None,
     all_stocks: bool = True,
+    attached_user_ids: list[int] | None = None,
+    all_users: bool = True,
 ) -> dict[str, Any]:
     sales_data, returns_data, payments_data = await regos_sales_service.fetch_period_document_lists_batch(
         session,
@@ -1048,6 +1125,7 @@ async def _load_period_data(
 
     documents = sales_data["documents"]
     return_documents = returns_data["documents"]
+    payment_documents = payments_data["documents"]
     doc_ids = [doc["id"] for doc in documents if doc["id"] > 0]
     return_doc_ids = [doc["id"] for doc in return_documents if doc["id"] > 0]
 
@@ -1058,11 +1136,32 @@ async def _load_period_data(
         return_doc_ids,
     )
 
+    filtered = not (all_users and not attached_user_ids)
+    documents, return_documents, payment_documents, operations, return_operations = (
+        _apply_attached_user_scope(
+            documents=documents,
+            return_documents=return_documents,
+            payment_documents=payment_documents,
+            operations=operations,
+            return_operations=return_operations,
+            attached_user_ids=attached_user_ids,
+            all_users=all_users,
+        )
+    )
+
+    scoped_sales_data = sales_data
+    if filtered:
+        scoped_sales_data = {
+            **sales_data,
+            "documents": documents,
+            "total": len(documents),
+        }
+
     return {
-        "sales_data": sales_data,
+        "sales_data": scoped_sales_data,
         "documents": documents,
         "return_documents": return_documents,
-        "payment_documents": payments_data["documents"],
+        "payment_documents": payment_documents,
         "operations": operations,
         "return_operations": return_operations,
     }
