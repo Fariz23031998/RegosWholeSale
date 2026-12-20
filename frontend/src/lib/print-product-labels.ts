@@ -1,4 +1,5 @@
-import { renderLabelPage, renderLabelSheets } from "@/lib/label-template-engine";
+import { ApiError } from "@/lib/api";
+import { renderLabelSheets } from "@/lib/label-template-engine";
 import { printerNamesMatch } from "@/lib/label-templates-api";
 import { fetchLabelRows, printProductLabels } from "@/lib/labels-api";
 import type { LabelStation } from "@/types/label-templates";
@@ -107,63 +108,30 @@ export async function printLabelsWithService(
   },
 ): Promise<void> {
   const productIds = uniqueLabelProductIds(target.productIds);
-  if (
-    target.copiesByProductId &&
-    !target.useWarehouseQuantity &&
-    productIds.length > 0
-  ) {
-    const byCopies = new Map<number, number[]>();
-    for (const id of productIds) {
-      const copies = copiesForProduct(target, id);
-      const group = byCopies.get(copies);
-      if (group) group.push(id);
-      else byCopies.set(copies, [id]);
-    }
-    if (byCopies.size > 1) {
-      for (const [copies, ids] of byCopies) {
-        await printLabelsWithService(token, {
-          ...target,
-          productIds: ids,
-          copies,
-          copiesByProductId: undefined,
-        });
-      }
-      return;
-    }
-    const onlyCopies = byCopies.keys().next().value;
-    if (typeof onlyCopies === "number") {
-      target = { ...target, productIds, copies: onlyCopies, copiesByProductId: undefined };
-    }
-  }
-
   const labelNames = labelPrinterNames(target.stations);
-  const matched = stationsForPrinter(target.stations, target.printerName).length > 0;
+  const matchingStations = stationsForPrinter(target.stations, target.printerName);
+  const matched = matchingStations.length > 0;
   if (!matched && labelNames.length > 1 && !target.printerOverride) {
     throw new ChooseLabelPrinterError();
   }
-  const stationIsValid = stationsForPrinter(target.stations, target.printerName).some(
-    (station) => station.station_id === target.stationId,
-  );
-  const jobTarget = { ...target, productIds: uniqueLabelProductIds(target.productIds) };
-  const response = await fetchLabelRows(token, labelJobBody(jobTarget));
-  const source = {
-    html: response.html,
-    css: response.css,
-    paper: { width_mm: response.width_mm, height_mm: response.height_mm },
-    logos: response.logos ?? [],
-  };
-  let htmlPages: string[];
+  const stationIsValid = matchingStations.some((station) => station.station_id === target.stationId);
+  const copiesByProductId =
+    target.copiesByProductId && !target.useWarehouseQuantity
+      ? Object.fromEntries(productIds.map((id) => [id, copiesForProduct(target, id)]))
+      : undefined;
   try {
-    htmlPages = response.rows.map((row) => renderLabelPage(source, row));
-  } catch {
-    throw new RenderLabelError();
+    await printProductLabels(token, {
+      ...labelJobBody({ ...target, productIds }),
+      copies_by_product_id: copiesByProductId,
+      station_id: stationIsValid ? target.stationId : null,
+      printer_name: !matched && target.printerOverride ? target.printerOverride : target.printerName || null,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "NO_LABEL_QUANTITY") {
+      throw new NoLabelQuantityError();
+    }
+    throw err;
   }
-  await printProductLabels(token, {
-    ...labelJobBody(jobTarget),
-    station_id: stationIsValid ? target.stationId : null,
-    printer_name: !matched && target.printerOverride ? target.printerOverride : target.printerName || null,
-    html_pages: htmlPages,
-  });
 }
 
 export async function renderLabelsInBrowser(token: string, target: LabelPrintTarget): Promise<string> {

@@ -311,6 +311,7 @@ async def assert_catalog_scope_allowed(
     *,
     warehouse_id: int | None = None,
     price_type_id: int | None = None,
+    defaults: dict[str, Any] | None = None,
 ) -> None:
     """Allow catalog scope params when they match defaults; forbid true overrides."""
     needs_warehouse_check = (
@@ -322,7 +323,8 @@ async def assert_catalog_scope_allowed(
     if not needs_warehouse_check and not needs_price_type_check:
         return
 
-    defaults = await get_regos_defaults(session, company_id, user_id=user_id)
+    if defaults is None:
+        defaults = await get_regos_defaults(session, company_id, user_id=user_id)
     if needs_warehouse_check and warehouse_id != _default_option_id(defaults, "warehouse"):
         raise forbidden("Missing permission: pos.change_warehouse", "FORBIDDEN")
     if needs_price_type_check and price_type_id != _default_option_id(defaults, "price_type"):

@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
 from app.schemas.label_templates import LabelTemplateLogo
@@ -7,6 +9,7 @@ class LabelPrintRequest(BaseModel):
     template_id: str | None = None
     product_ids: list[int] = Field(min_length=1, max_length=200)
     copies: int = Field(default=1, ge=1, le=99)
+    copies_by_product_id: dict[int, Annotated[int, Field(ge=1, le=99)]] | None = None
     station_id: str | None = None
     printer_name: str | None = Field(default=None, max_length=80)
     warehouse_id: int | None = Field(default=None, ge=1)

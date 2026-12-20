@@ -16,6 +16,7 @@ from app.api.print_gateway_ws import print_gateway_ws
 from app.api.v1.router import api_router
 from app.config import get_settings
 from app.core.exceptions import AppError
+from app.core.regos_api import close_regos_http_session
 from app.database import async_session_factory, init_db
 from app.services.permissions import seed_permissions
 from app.core.regos_oauth import regos_oauth_configured, regos_oauth_service
@@ -86,6 +87,7 @@ async def lifespan(_app: FastAPI):
             await task
         except asyncio.CancelledError:
             pass
+    await close_regos_http_session()
 
 
 def create_app() -> FastAPI:

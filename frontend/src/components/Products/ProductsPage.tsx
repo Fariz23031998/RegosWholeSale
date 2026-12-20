@@ -881,7 +881,10 @@ export function ProductsPage() {
           return;
         }
 
-        const company = await fetchLabelTemplates(token);
+        const [company, stations] = await Promise.all([
+          fetchLabelTemplates(token),
+          activePrefs.method === "service" ? fetchLabelStations(token) : Promise.resolve(null),
+        ]);
         const templateOk = company.settings.templates.some((template) => template.id === templateId);
         const service = company.settings.print.services.find(
           (item) => item.id === activePrefs.service_id,
@@ -909,13 +912,12 @@ export function ProductsPage() {
           setPrintHtml(await renderLabelsInBrowser(token, target));
           return;
         }
-        const stations = await fetchLabelStations(token);
         await printLabelsWithService(token, {
           ...target,
           printerName: service?.printer_name ?? "",
           stationId: "",
           printerOverride: activePrefs.printer_name?.trim() ?? "",
-          stations: stations.stations,
+          stations: stations?.stations ?? [],
         });
       } catch (err: unknown) {
         if (err instanceof ChooseLabelPrinterError) {

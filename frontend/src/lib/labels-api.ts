@@ -10,6 +10,7 @@ type LabelJobRequest = {
   template_id?: string | null;
   product_ids: number[];
   copies: number;
+  copies_by_product_id?: Record<number, number>;
   station_id?: string | null;
   printer_name?: string | null;
   warehouse_id?: number;

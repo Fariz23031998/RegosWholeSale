@@ -12,20 +12,23 @@ async def get_products_by_ids(
     *,
     warehouse_id: int | None = None,
     price_type_id: int | None = None,
+    defaults: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """Pass already-resolved ``defaults`` to skip the warehouse/price type lookups."""
     from app.services.regos_products import regos_async_api_request_for_company
 
     unique_ids = [product_id for product_id in dict.fromkeys(product_ids) if product_id > 0]
     if not unique_ids:
         return []
 
-    defaults = await regos_defaults_service.apply_regos_session_overrides(
-        session,
-        company_id,
-        user_id,
-        warehouse_id=warehouse_id,
-        price_type_id=price_type_id,
-    )
+    if defaults is None:
+        defaults = await regos_defaults_service.apply_regos_session_overrides(
+            session,
+            company_id,
+            user_id,
+            warehouse_id=warehouse_id,
+            price_type_id=price_type_id,
+        )
     warehouse = defaults.get("warehouse")
     price_type = defaults.get("price_type")
     if not warehouse:

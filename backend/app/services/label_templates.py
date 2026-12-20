@@ -1,3 +1,4 @@
+import math
 import re
 import secrets
 import uuid
@@ -29,6 +30,10 @@ VALID_LOGO_MIME_PREFIXES = (
 
 _HEAD_CLOSE_RE = re.compile(r"</head>", re.IGNORECASE)
 _STYLE_CLOSE_RE = re.compile(r"<\s*/\s*style\b", re.IGNORECASE)
+_LOGO_IMG_RE = re.compile(
+    r"\{\{\{?&?\s*logoImg\s+(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|[^\s}]+)"
+    r"(?:\s+(?P<width>-?\d+(?:\.\d+)?)|\s+[^\s}]+)?\s*\}?\}\}"
+)
 _DATA_IMAGE_RE = re.compile(
     r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+",
     re.IGNORECASE,
@@ -190,10 +195,47 @@ def protocol_templates(settings: dict[str, Any]) -> list[dict[str, Any]]:
                         else "portrait"
                     ),
                 },
-                "html": compose_label_html(item.get("html") or "", item.get("css") or ""),
+                "html": compose_label_html(
+                    expand_logo_helpers(item.get("html") or "", item.get("logos") or []),
+                    item.get("css") or "",
+                ),
             }
         )
     return templates
+
+
+def expand_logo_helpers(html: str, logos: list[dict[str, Any]]) -> str:
+    """Replace {{logoImg "Name" [maxWidth]}} with the same <img> the frontend engine emits."""
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group("dq") if match.group("dq") is not None else match.group("sq")
+        if name is None:
+            return ""
+        key = name.strip().lower()
+        logo = next(
+            (entry for entry in logos if str(entry.get("name") or "").strip().lower() == key),
+            None,
+        ) or next((entry for entry in logos if entry.get("id") == name), None)
+        if logo is None:
+            return ""
+        max_width = logo.get("max_width")
+        width_override = match.group("width")
+        if width_override is not None:
+            try:
+                parsed = float(width_override)
+            except ValueError:
+                parsed = 0.0
+            if parsed > 0:
+                max_width = math.floor(parsed + 0.5)
+        width_attr = (
+            f' style="max-width:{max_width}px;height:auto;"'
+            if isinstance(max_width, (int, float)) and max_width > 0
+            else ""
+        )
+        alt = str(logo.get("name") or "").replace('"', "&quot;")
+        return f'<img src="{logo.get("src") or ""}" alt="{alt}"{width_attr} />'
+
+    return _LOGO_IMG_RE.sub(replace, html)
 
 
 def compose_label_html(html: str, css: str) -> str:

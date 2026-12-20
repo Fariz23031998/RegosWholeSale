@@ -48,6 +48,29 @@ def _raise_or_return_regos_payload(data: dict) -> dict:
     )
 
 
+_http_session: aiohttp.ClientSession | None = None
+_http_session_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _regos_http_session() -> aiohttp.ClientSession:
+    """Shared session so REGOS calls reuse keep-alive TLS connections."""
+    global _http_session, _http_session_loop
+    loop = asyncio.get_running_loop()
+    if _http_session is None or _http_session.closed or _http_session_loop is not loop:
+        _http_session = aiohttp.ClientSession()
+        _http_session_loop = loop
+    return _http_session
+
+
+async def close_regos_http_session() -> None:
+    global _http_session, _http_session_loop
+    session = _http_session
+    _http_session = None
+    _http_session_loop = None
+    if session is not None and not session.closed:
+        await session.close()
+
+
 async def _post_regos_api(
     *,
     full_url: str,
@@ -56,19 +79,19 @@ async def _post_regos_api(
     timeout_seconds: int,
 ) -> dict:
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            full_url,
-            headers=headers,
-            data=json.dumps(request_data),
-        ) as response:
-            if response.status != 200:
-                err_msg = f"REGOS API returned status code {response.status}"
-                logger.info(err_msg)
-                raise AppError(502, err_msg, "REGOS_API_ERROR")
+    async with _regos_http_session().post(
+        full_url,
+        headers=headers,
+        data=json.dumps(request_data),
+        timeout=timeout,
+    ) as response:
+        if response.status != 200:
+            err_msg = f"REGOS API returned status code {response.status}"
+            logger.info(err_msg)
+            raise AppError(502, err_msg, "REGOS_API_ERROR")
 
-            data = await response.json()
-            return _raise_or_return_regos_payload(data)
+        data = await response.json()
+        return _raise_or_return_regos_payload(data)
 
 
 async def _post_regos_api_multipart(
@@ -79,19 +102,19 @@ async def _post_regos_api_multipart(
     timeout_seconds: int,
 ) -> dict:
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            full_url,
-            headers=headers,
-            data=form,
-        ) as response:
-            if response.status != 200:
-                err_msg = f"REGOS API returned status code {response.status}"
-                logger.info(err_msg)
-                raise AppError(502, err_msg, "REGOS_API_ERROR")
+    async with _regos_http_session().post(
+        full_url,
+        headers=headers,
+        data=form,
+        timeout=timeout,
+    ) as response:
+        if response.status != 200:
+            err_msg = f"REGOS API returned status code {response.status}"
+            logger.info(err_msg)
+            raise AppError(502, err_msg, "REGOS_API_ERROR")
 
-            data = await response.json()
-            return _raise_or_return_regos_payload(data)
+        data = await response.json()
+        return _raise_or_return_regos_payload(data)
 
 
 async def regos_async_api_request(

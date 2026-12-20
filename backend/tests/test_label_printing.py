@@ -1,3 +1,6 @@
+import json
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from httpx import AsyncClient
 from starlette.testclient import TestClient
@@ -182,6 +185,178 @@ def test_protocol_templates_include_css() -> None:
     assert "<style>" in html
     assert ".name { color: red; }" in html
     assert "</head>" in html
+
+
+def test_protocol_templates_expand_logo_img() -> None:
+    html = protocol_templates(
+        {
+            "templates": [
+                {
+                    "id": "1",
+                    "version": 1,
+                    "paper": {"width_mm": 58, "height_mm": 40},
+                    "html": (
+                        '<div>{{logoImg "primary"}}</div><p>{{logoImg "Stamp" 48}}</p>'
+                        '<i>{{logoImg "Missing"}}</i><b>{{ name }}</b>'
+                    ),
+                    "css": "",
+                    "logos": [
+                        {"id": "a", "name": "Primary", "src": "data:image/png;base64,AAA", "max_width": None},
+                        {"id": "c", "name": "Stamp", "src": "data:image/png;base64,CCC", "max_width": 20},
+                    ],
+                }
+            ]
+        }
+    )[0]["html"]
+    assert '<div><img src="data:image/png;base64,AAA" alt="Primary" /></div>' in html
+    assert (
+        '<p><img src="data:image/png;base64,CCC" alt="Stamp" style="max-width:48px;height:auto;" /></p>'
+        in html
+    )
+    assert "<i></i>" in html
+    assert "<b>{{ name }}</b>" in html
+    assert "logoImg" not in html
+
+
+def test_label_fields_can_skip_code_images() -> None:
+    with (
+        patch("app.services.label_render.barcode_png_data_uri") as barcode_mock,
+        patch("app.services.label_render.qr_png_data_uri") as qr_mock,
+    ):
+        fields = label_fields_from_product(
+            {"name": "Milk <1L>", "barcode": "4006381333931"},
+            "UZS",
+            include_barcode_src=False,
+            include_qr_src=False,
+        )
+    barcode_mock.assert_not_called()
+    qr_mock.assert_not_called()
+    assert "barcode_src" not in fields
+    assert "qr_src" not in fields
+    assert fields["barcode"] == "4006381333931"
+    assert fields["name"] == "Milk <1L>"
+
+
+def _regos_item(item_id: int, name: str, barcode: str, quantity: int) -> dict:
+    return {
+        "item": {
+            "id": item_id,
+            "name": name,
+            "articul": f"ART-{item_id}",
+            "code": str(item_id),
+            "base_barcode": barcode,
+            "unit": {"name": "pcs", "type": "pcs"},
+            "group": {"name": "Dairy"},
+        },
+        "quantity": {"allowed": quantity},
+        "price": 12000,
+    }
+
+
+@pytest.mark.asyncio
+async def test_print_labels_sends_template_data_with_one_regos_call(client: AsyncClient) -> None:
+    reg = await register_owner(client, email="label-fast@test.com", company_name="Label Fast")
+    token = reg.json()["access_token"]
+    company_id = reg.json()["user"]["company_id"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    saved = await client.patch(
+        "/api/v1/company/settings",
+        headers=headers,
+        json={
+            "settings": {
+                "regos_defaults": {
+                    "warehouse": {"id": 11, "name": "Main"},
+                    "price_type": {"id": 22, "name": "Retail"},
+                    "currency": {"id": 1, "name": "Sum", "code_chr": "UZS"},
+                }
+            }
+        },
+    )
+    assert saved.status_code == 200
+    company = await client.get("/api/v1/company/settings/label-templates", headers=headers)
+    template_id = company.json()["settings"]["templates"][0]["id"]
+
+    socket = FakeSocket()
+    await gateway.register(
+        StationConn(
+            company_id=company_id,
+            station_id="pc-1",
+            station_name="PC",
+            location_id=None,
+            printers=[{"name": "Labels", "kind": "label", "enabled": True}],
+            websocket=socket,
+        )
+    )
+
+    products_regos = AsyncMock(
+        return_value={
+            "ok": True,
+            "result": [
+                _regos_item(101, "Milk", "4006381333931", 5),
+                _regos_item(102, "Tea", "4601234567893", 2),
+            ],
+        }
+    )
+    defaults_regos = AsyncMock()
+    price_log_regos = AsyncMock()
+    with (
+        patch("app.services.regos_products.regos_async_api_request_for_company", products_regos),
+        patch("app.services.regos_defaults.regos_async_api_request_for_company", defaults_regos),
+        patch(
+            "app.services.regos_prices.fetch_item_price_log.fetch_item_price_log."
+            "regos_async_api_request_for_company",
+            price_log_regos,
+        ),
+        patch("app.services.label_render.barcode_png_data_uri") as barcode_mock,
+        patch("app.services.label_render.qr_png_data_uri") as qr_mock,
+    ):
+        response = await client.post(
+            "/api/v1/labels/print",
+            headers=headers,
+            json={
+                "template_id": template_id,
+                "product_ids": [101, 102],
+                "copies": 1,
+                "copies_by_product_id": {"101": 3},
+                "warehouse_id": 11,
+                "price_type_id": 22,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["delivered"] == 2
+    products_regos.assert_awaited_once()
+    assert products_regos.call_args[0][2] == "item/getext"
+    assert products_regos.call_args[0][3]["stock_id"] == 11
+    assert products_regos.call_args[0][3]["price_type_id"] == 22
+    defaults_regos.assert_not_called()
+    price_log_regos.assert_not_called()
+    barcode_mock.assert_not_called()
+    qr_mock.assert_not_called()
+
+    jobs = [json.loads(message)["job"] for message in socket.sent]
+    assert [job["copies"] for job in jobs] == [3, 1]
+    for job in jobs:
+        assert job["templateId"] == template_id
+        assert "html" not in job
+        assert "barcode_src" not in job["data"]
+        assert "qr_src" not in job["data"]
+        assert job["data"]["currency"] == "UZS"
+    assert jobs[0]["data"]["barcode"] == "4006381333931"
+    assert jobs[1]["data"]["name"] == "Tea"
+
+
+@pytest.mark.asyncio
+async def test_print_labels_rejects_out_of_range_copies(client: AsyncClient) -> None:
+    reg = await register_owner(client, email="label-copies@test.com", company_name="Label Copies")
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    response = await client.post(
+        "/api/v1/labels/print",
+        headers=headers,
+        json={"product_ids": [1], "copies": 1, "copies_by_product_id": {"1": 100}},
+    )
+    assert response.status_code == 422
 
 
 def test_normalize_paper_defaults_orientation_to_portrait() -> None:
