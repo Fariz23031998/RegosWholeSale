@@ -1,12 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import {
   ArrowUpDown,
@@ -50,10 +42,7 @@ import {
   RenderLabelError,
   renderLabelsInBrowser,
 } from "@/lib/print-product-labels";
-import {
-  loadProductsPageState,
-  saveProductsPageState,
-} from "@/lib/products-page-db";
+import { loadProductsPageState, saveProductsPageState } from "@/lib/products-page-db";
 import { subscribeSettingsEvents } from "@/lib/settings-events";
 import { fetchMyRegosDefaults, patchMyRegosDefaults } from "@/lib/settings-api";
 import { formatAuthError, useAuth } from "@/store/auth";
@@ -93,7 +82,11 @@ function productMatchesSearch(product: Product, search: string): boolean {
     product.barcode,
     product.category,
   ];
-  return fields.some((field) => String(field ?? "").toLowerCase().includes(q));
+  return fields.some((field) =>
+    String(field ?? "")
+      .toLowerCase()
+      .includes(q),
+  );
 }
 
 /** Digits-only queries longer than 6 chars search only on Enter, not while typing. */
@@ -110,6 +103,8 @@ export function ProductsPage() {
     canChangePriceType,
     canManageOwnPrintSettings,
     canManagePrintSettings,
+    canToggleZeroQuantity,
+    canToggleZeroPrice,
     can,
   } = usePermissions();
   const canChangeWarehousePerm = canChangeWarehouse();
@@ -120,7 +115,8 @@ export function ProductsPage() {
   const canEditItem = can("stock.item_edit") || can("settings.manage");
   const canViewHistory = can("stock.item_info");
   const canAccessProducts = can("stock.item_info") || canPrintLabels();
-  const canAccessUserSettings = can("users.manage");
+  const canToggleZeroQuantityPerm = canToggleZeroQuantity();
+  const canToggleZeroPricePerm = canToggleZeroPrice();
   const token = useAuth((state) => state.accessToken);
   const user = useAuth((state) => state.user);
   const hydrated = useSellContext((state) => state.hydrated);
@@ -209,13 +205,7 @@ export function ProductsPage() {
       setCatalogReady(true);
       return;
     }
-    if (
-      !token ||
-      !user?.company_id ||
-      !hydrated ||
-      warehouseId === null ||
-      priceTypeId === null
-    ) {
+    if (!token || !user?.company_id || !hydrated || warehouseId === null || priceTypeId === null) {
       setCatalogReady(false);
       return;
     }
@@ -664,13 +654,15 @@ export function ProductsPage() {
     });
   };
 
-  const keypadProduct = keypadProductId ? selectedById.get(keypadProductId) ?? null : null;
+  const keypadProduct = keypadProductId ? (selectedById.get(keypadProductId) ?? null) : null;
 
   const handlePricesSaved = (updates: Array<{ id: string; price: number }>) => {
     const byId = new Map(updates.map((update) => [update.id, update.price]));
     setProducts((current) =>
       current.map((product) =>
-        byId.has(product.id) ? { ...product, price: byId.get(product.id) ?? product.price } : product,
+        byId.has(product.id)
+          ? { ...product, price: byId.get(product.id) ?? product.price }
+          : product,
       ),
     );
     setSelectedById((current) => {
@@ -759,10 +751,9 @@ export function ProductsPage() {
     try {
       const res = await patchMyRegosDefaults(
         token,
-        {
-          zero_quantity: nextZeroQuantity,
-          zero_price: nextZeroPrice,
-        },
+        field === "zero_quantity"
+          ? { zero_quantity: nextZeroQuantity }
+          : { zero_price: nextZeroPrice },
         cacheScope,
       );
       setIncludeZeroQuantity(Boolean(res.defaults.zero_quantity));
@@ -861,7 +852,15 @@ export function ProductsPage() {
         toast.error(formatAuthError(err, t("products.errors.load", "Failed to load products")));
       }
     },
-    [catalogOverrides.priceTypeId, catalogOverrides.warehouseId, catalogScope, catalogSort, selectProduct, t, token],
+    [
+      catalogOverrides.priceTypeId,
+      catalogOverrides.warehouseId,
+      catalogScope,
+      catalogSort,
+      selectProduct,
+      t,
+      token,
+    ],
   );
 
   const printWithPrefs = useCallback(
@@ -882,12 +881,9 @@ export function ProductsPage() {
         }
 
         const company = await fetchLabelTemplates(token);
-        const activeEngine =
-          company.settings.print.engine === "bartender" ? "bartender" : "html";
-        const effectiveMethod =
-          activeEngine === "bartender" ? "service" : activePrefs.method;
-        const stations =
-          effectiveMethod === "service" ? await fetchLabelStations(token) : null;
+        const activeEngine = company.settings.print.engine === "bartender" ? "bartender" : "html";
+        const effectiveMethod = activeEngine === "bartender" ? "service" : activePrefs.method;
+        const stations = effectiveMethod === "service" ? await fetchLabelStations(token) : null;
         const templateOk =
           activeEngine === "bartender" ||
           company.settings.templates.some((template) => template.id === templateId);
@@ -984,9 +980,7 @@ export function ProductsPage() {
 
       await printWithPrefs(prefs);
     } catch (err: unknown) {
-      setPrintError(
-        formatAuthError(err, t("products.errors.print", "Failed to print labels")),
-      );
+      setPrintError(formatAuthError(err, t("products.errors.print", "Failed to print labels")));
     }
   };
 
@@ -1009,10 +1003,7 @@ export function ProductsPage() {
   if (!canAccessProducts) {
     return (
       <div className={posStyles.empty}>
-        {t(
-          "products.forbidden",
-          "You do not have permission to view products or print labels.",
-        )}
+        {t("products.forbidden", "You do not have permission to view products or print labels.")}
       </div>
     );
   }
@@ -1049,46 +1040,43 @@ export function ProductsPage() {
               </button>
             </div>
             <div className={posStyles.catalogToolbarActions}>
-              {canAccessUserSettings ? (
-                <>
-                  <button
-                    type="button"
-                    className={clsx(
-                      posStyles.catalogFilterBtn,
-                      includeZeroQuantity && posStyles.catalogFilterBtnActive,
-                    )}
-                    aria-label={t(
-                      "settings.defaults.zeroQuantity",
-                      "Include zero quantity products",
-                    )}
-                    aria-pressed={includeZeroQuantity}
-                    title={t("settings.defaults.zeroQuantity", "Include zero quantity products")}
-                    disabled={savingCatalogFilter}
-                    onClick={() => void toggleCatalogFilter("zero_quantity")}
-                  >
-                    <PackageX size={16} />
-                    <span className={posStyles.catalogFilterBtnLabel}>
-                      {t("pos.includeZeroQuantityShort", "Zero qty")}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={clsx(
-                      posStyles.catalogFilterBtn,
-                      includeZeroPrice && posStyles.catalogFilterBtnActive,
-                    )}
-                    aria-label={t("settings.defaults.zeroPrice", "Include zero price products")}
-                    aria-pressed={includeZeroPrice}
-                    title={t("settings.defaults.zeroPrice", "Include zero price products")}
-                    disabled={savingCatalogFilter}
-                    onClick={() => void toggleCatalogFilter("zero_price")}
-                  >
-                    <CircleDollarSign size={16} />
-                    <span className={posStyles.catalogFilterBtnLabel}>
-                      {t("pos.includeZeroPriceShort", "Zero price")}
-                    </span>
-                  </button>
-                </>
+              {canToggleZeroQuantityPerm ? (
+                <button
+                  type="button"
+                  className={clsx(
+                    posStyles.catalogFilterBtn,
+                    includeZeroQuantity && posStyles.catalogFilterBtnActive,
+                  )}
+                  aria-label={t("settings.defaults.zeroQuantity", "Include zero quantity products")}
+                  aria-pressed={includeZeroQuantity}
+                  title={t("settings.defaults.zeroQuantity", "Include zero quantity products")}
+                  disabled={savingCatalogFilter}
+                  onClick={() => void toggleCatalogFilter("zero_quantity")}
+                >
+                  <PackageX size={16} />
+                  <span className={posStyles.catalogFilterBtnLabel}>
+                    {t("pos.includeZeroQuantityShort", "Zero qty")}
+                  </span>
+                </button>
+              ) : null}
+              {canToggleZeroPricePerm ? (
+                <button
+                  type="button"
+                  className={clsx(
+                    posStyles.catalogFilterBtn,
+                    includeZeroPrice && posStyles.catalogFilterBtnActive,
+                  )}
+                  aria-label={t("settings.defaults.zeroPrice", "Include zero price products")}
+                  aria-pressed={includeZeroPrice}
+                  title={t("settings.defaults.zeroPrice", "Include zero price products")}
+                  disabled={savingCatalogFilter}
+                  onClick={() => void toggleCatalogFilter("zero_price")}
+                >
+                  <CircleDollarSign size={16} />
+                  <span className={posStyles.catalogFilterBtnLabel}>
+                    {t("pos.includeZeroPriceShort", "Zero price")}
+                  </span>
+                </button>
               ) : null}
               <button
                 type="button"
@@ -1273,14 +1261,8 @@ export function ProductsPage() {
             <button
               type="button"
               className={styles.actionBtn}
-              aria-label={t(
-                "products.copyStockToPrintQty",
-                "Copy quantity to print quantity",
-              )}
-              title={t(
-                "products.copyStockToPrintQty",
-                "Copy quantity to print quantity",
-              )}
+              aria-label={t("products.copyStockToPrintQty", "Copy quantity to print quantity")}
+              title={t("products.copyStockToPrintQty", "Copy quantity to print quantity")}
               onClick={copyStockToPrintQty}
             >
               <Copy size={22} />
