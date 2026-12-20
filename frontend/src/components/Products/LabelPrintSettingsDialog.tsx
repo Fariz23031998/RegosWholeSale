@@ -6,11 +6,14 @@ import {
   fetchLabelStations,
   fetchLabelTemplates,
   fetchMyLabelPrintSettings,
+  patchLabelPrintSettings,
   patchMyLabelPrintSettings,
 } from "@/lib/label-templates-api";
 import { labelPrinterNames } from "@/lib/print-product-labels";
 import { formatAuthError, useAuth } from "@/store/auth";
 import type {
+  LabelBarTenderSettings,
+  LabelPrintEngine,
   LabelPrintService,
   LabelTemplate,
   UserLabelPrintMethod,
@@ -36,8 +39,13 @@ function serviceLabel(service: LabelPrintService): string {
 export function LabelPrintSettingsDialog({ open, intent = "edit", onClose, onSaved }: Props) {
   const { t } = useLanguage();
   const token = useAuth((state) => state.accessToken);
+  const user = useAuth((state) => state.user);
+  const canManageSettings = Boolean(user?.permissions.includes("settings.manage"));
   const [templates, setTemplates] = useState<LabelTemplate[]>([]);
   const [services, setServices] = useState<LabelPrintService[]>([]);
+  const [printEngine, setPrintEngine] = useState<LabelPrintEngine>("html");
+  const [barTender, setBarTender] = useState<LabelBarTenderSettings | null>(null);
+  const [barTenderDoc, setBarTenderDoc] = useState("");
   const [connectedPrinters, setConnectedPrinters] = useState<string[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [serviceId, setServiceId] = useState("");
@@ -63,15 +71,23 @@ export function LabelPrintSettingsDialog({ open, intent = "edit", onClose, onSav
         if (cancelled) return;
         const nextTemplates = templatesResponse.settings.templates;
         const nextServices = templatesResponse.settings.print.services ?? [];
+        const nextEngine: LabelPrintEngine =
+          templatesResponse.settings.print.engine === "bartender" ? "bartender" : "html";
+        const nextBarTender = templatesResponse.settings.print.bartender ?? null;
         const settings = settingsResponse.settings;
         const savedPrinter = settings.printer_name?.trim() ?? "";
         setTemplates(nextTemplates);
         setServices(nextServices);
-        setConnectedPrinters(labelPrinterNames(stationsResponse.stations));
+        setPrintEngine(nextEngine);
+        setBarTender(nextBarTender);
+        setBarTenderDoc(
+          nextBarTender?.document ?? nextBarTender?.documents?.[0]?.name ?? "",
+        );
+        setConnectedPrinters(labelPrinterNames(stationsResponse.stations, nextEngine));
         setTemplateId(settings.template_id ?? nextTemplates[0]?.id ?? "");
         setServiceId(settings.service_id ?? nextServices[0]?.id ?? "");
         setPrinterName(savedPrinter);
-        setMethod(settings.method);
+        setMethod(nextEngine === "bartender" ? "service" : settings.method);
         setPromptBeforePrint(settings.prompt_before_print);
         setUseWarehouseQuantity(settings.use_warehouse_quantity);
       })
@@ -99,16 +115,28 @@ export function LabelPrintSettingsDialog({ open, intent = "edit", onClose, onSav
 
   if (!open) return null;
 
+  const activeBarTenderDoc = (barTender?.documents ?? []).find(
+    (doc) => doc.name.toLowerCase() === barTenderDoc.toLowerCase(),
+  );
+
   const save = async () => {
     if (!token) return;
     setSaving(true);
     setError("");
     try {
+      if (
+        printEngine === "bartender" &&
+        canManageSettings &&
+        barTenderDoc &&
+        barTenderDoc !== (barTender?.document ?? "")
+      ) {
+        await patchLabelPrintSettings(token, { bartender_document: barTenderDoc });
+      }
       const response = await patchMyLabelPrintSettings(token, {
         template_id: templateId || null,
         service_id: serviceId || null,
         printer_name: printerName.trim() || null,
-        method,
+        method: printEngine === "bartender" ? "service" : method,
         prompt_before_print: promptBeforePrint,
         use_warehouse_quantity: useWarehouseQuantity,
       });
@@ -130,24 +158,87 @@ export function LabelPrintSettingsDialog({ open, intent = "edit", onClose, onSav
     >
       <div className={styles.dialogFields}>
         {loading ? <p className={styles.hint}>{t("common.loading", "Loading...")}</p> : null}
-        <label className={styles.field}>
-          <span className={styles.label}>{t("products.defaultTemplate", "Default template")}</span>
-          <select
-            className={styles.select}
-            value={templateId}
-            disabled={loading || saving || templates.length === 0}
-            onChange={(event) => setTemplateId(event.target.value)}
-          >
-            {templates.map((template) => (
-              <option key={template.id} value={template.id}>
-                {template.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {templates.length === 0 && !loading ? (
-          <p className={styles.hint}>{t("products.noTemplates", "No label template is configured.")}</p>
-        ) : null}
+        <p className={styles.hint}>
+          {printEngine === "bartender"
+            ? t(
+                "settings.labelTemplates.engineBarTender",
+                "Engine: BarTender (reported by station {{station}})",
+                {
+                  station:
+                    barTender?.station_name ||
+                    barTender?.station_id ||
+                    t("settings.labelTemplates.printService", "Print Service"),
+                },
+              )
+            : t("settings.labelTemplates.engineHtml", "Engine: HTML")}
+        </p>
+        {printEngine === "bartender" ? (
+          <>
+            <label className={styles.field}>
+              <span className={styles.label}>
+                {t("settings.labelTemplates.bartenderDocument", "BarTender document")}
+              </span>
+              {(barTender?.documents?.length ?? 0) > 0 ? (
+                <select
+                  className={styles.select}
+                  value={barTenderDoc}
+                  disabled={loading || saving || !canManageSettings}
+                  onChange={(event) => setBarTenderDoc(event.target.value)}
+                >
+                  {(barTender?.documents ?? []).map((doc) => (
+                    <option key={doc.name} value={doc.name}>
+                      {doc.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  className={styles.input}
+                  readOnly
+                  value={t(
+                    "settings.labelTemplates.noBartenderDocs",
+                    "No .btw documents reported by the station yet.",
+                  )}
+                />
+              )}
+            </label>
+            {activeBarTenderDoc ? (
+              <p className={styles.hint}>
+                {activeBarTenderDoc.data_sources.length > 0
+                  ? t(
+                      "settings.labelTemplates.bartenderDataSources",
+                      "Document data sources: {{sources}}",
+                      { sources: activeBarTenderDoc.data_sources.join(", ") },
+                    )
+                  : t(
+                      "settings.labelTemplates.bartenderNoDataSources",
+                      "Selected document has no named data sources.",
+                    )}
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <label className={styles.field}>
+              <span className={styles.label}>{t("products.defaultTemplate", "Default template")}</span>
+              <select
+                className={styles.select}
+                value={templateId}
+                disabled={loading || saving || templates.length === 0}
+                onChange={(event) => setTemplateId(event.target.value)}
+              >
+                {templates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {templates.length === 0 && !loading ? (
+              <p className={styles.hint}>{t("products.noTemplates", "No label template is configured.")}</p>
+            ) : null}
+          </>
+        )}
         <label className={styles.field}>
           <span className={styles.label}>{t("products.service", "Print service")}</span>
           <select
@@ -190,18 +281,20 @@ export function LabelPrintSettingsDialog({ open, intent = "edit", onClose, onSav
             )}
           </p>
         ) : null}
-        <label className={styles.field}>
-          <span className={styles.label}>{t("products.printMethod", "Printing method")}</span>
-          <select
-            className={styles.select}
-            value={method}
-            disabled={loading || saving}
-            onChange={(event) => setMethod(event.target.value as UserLabelPrintMethod)}
-          >
-            <option value="service">{t("products.printMethodService", "Print Service")}</option>
-            <option value="browser">{t("products.printMethodBrowser", "Browser")}</option>
-          </select>
-        </label>
+        {printEngine !== "bartender" ? (
+          <label className={styles.field}>
+            <span className={styles.label}>{t("products.printMethod", "Printing method")}</span>
+            <select
+              className={styles.select}
+              value={method}
+              disabled={loading || saving}
+              onChange={(event) => setMethod(event.target.value as UserLabelPrintMethod)}
+            >
+              <option value="service">{t("products.printMethodService", "Print Service")}</option>
+              <option value="browser">{t("products.printMethodBrowser", "Browser")}</option>
+            </select>
+          </label>
+        ) : null}
         <label className={styles.checkRow}>
           <input
             type="checkbox"

@@ -2,7 +2,7 @@ import { ApiError } from "@/lib/api";
 import { renderLabelSheets } from "@/lib/label-template-engine";
 import { printerNamesMatch } from "@/lib/label-templates-api";
 import { fetchLabelRows, printProductLabels } from "@/lib/labels-api";
-import type { LabelPrintResponse, LabelStation } from "@/types/label-templates";
+import type { LabelPrintEngine, LabelPrintResponse, LabelStation } from "@/types/label-templates";
 
 export class ChooseLabelPrinterError extends Error {
   constructor() {
@@ -59,22 +59,38 @@ export class NoLabelQuantityError extends Error {
   }
 }
 
-export function stationsForPrinter(stations: LabelStation[], printerName: string): LabelStation[] {
+function stationMatchesEngine(station: LabelStation, engine?: LabelPrintEngine): boolean {
+  if (!engine) return true;
+  const stationEngine: LabelPrintEngine = station.engine === "bartender" ? "bartender" : "html";
+  return stationEngine === engine;
+}
+
+export function stationsForPrinter(
+  stations: LabelStation[],
+  printerName: string,
+  engine?: LabelPrintEngine,
+): LabelStation[] {
   if (!printerName.trim()) return [];
-  return stations.filter((station) =>
-    station.printers.some(
-      (printer) =>
-        printer.enabled &&
-        printer.kind === "label" &&
-        printerNamesMatch(printer.name, printerName),
-    ),
+  return stations.filter(
+    (station) =>
+      stationMatchesEngine(station, engine) &&
+      station.printers.some(
+        (printer) =>
+          printer.enabled &&
+          printer.kind === "label" &&
+          printerNamesMatch(printer.name, printerName),
+      ),
   );
 }
 
-export function labelPrinterNames(stations: LabelStation[]): string[] {
+export function labelPrinterNames(
+  stations: LabelStation[],
+  engine?: LabelPrintEngine,
+): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
   for (const station of stations) {
+    if (!stationMatchesEngine(station, engine)) continue;
     for (const printer of station.printers) {
       if (!printer.enabled || printer.kind !== "label") continue;
       const name = printer.name.trim();
@@ -105,11 +121,12 @@ export async function printLabelsWithService(
     stationId: string;
     printerOverride: string;
     stations: LabelStation[];
+    engine?: LabelPrintEngine;
   },
 ): Promise<LabelPrintResponse> {
   const productIds = uniqueLabelProductIds(target.productIds);
-  const labelNames = labelPrinterNames(target.stations);
-  const matchingStations = stationsForPrinter(target.stations, target.printerName);
+  const labelNames = labelPrinterNames(target.stations, target.engine);
+  const matchingStations = stationsForPrinter(target.stations, target.printerName, target.engine);
   const matched = matchingStations.length > 0;
   if (!matched && labelNames.length > 1 && !target.printerOverride) {
     throw new ChooseLabelPrinterError();

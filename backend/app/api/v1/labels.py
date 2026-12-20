@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -7,6 +8,9 @@ from app.api.deps import CurrentUser, require_any_permission, require_permission
 from app.core.exceptions import bad_request, conflict
 from app.database import get_db
 from app.schemas.labels import (
+    LabelCustomVariableTestRequest,
+    LabelCustomVariableTestResponse,
+    LabelCustomVariableTestResult,
     LabelFieldRow,
     LabelPreviewRequest,
     LabelPrintRequest,
@@ -17,7 +21,7 @@ from app.schemas.labels import (
     LabelSampleRowResponse,
     LabelStationsResponse,
 )
-from app.services import label_render
+from app.services import label_custom_vars, label_render
 from app.services import label_templates as label_templates_service
 from app.services import regos_defaults as regos_defaults_service
 from app.services import regos_products as regos_products_service
@@ -34,9 +38,12 @@ async def list_label_stations(
 ) -> LabelStationsResponse:
     settings = await label_templates_service.get_label_settings(session, current.company_id)
     printer_name = settings["print"]["printer_name"]
+    active_engine = settings["print"].get("engine") or "html"
     return LabelStationsResponse(
         printer_name=printer_name,
-        stations=gateway.list_stations(current.company_id, printer_name),
+        stations=gateway.list_stations(
+            current.company_id, printer_name, required_engine=active_engine
+        ),
     )
 
 
@@ -44,6 +51,7 @@ async def list_label_stations(
 async def preview_label_template(
     body: LabelPreviewRequest,
     current: CurrentUser = Depends(require_permission("settings.manage")),
+    session: AsyncSession = Depends(get_db),
 ) -> LabelRenderResponse:
     template = {
         "paper": {"width_mm": body.width_mm, "height_mm": body.height_mm},
@@ -52,7 +60,8 @@ async def preview_label_template(
     }
     label_templates_service._normalize_html(body.html)
     label_templates_service._normalize_css(body.css)
-    fragment = label_render.render_labels_document(template, [label_render.sample_label_data()])
+    sample = await _sample_row_with_custom_variables(session, current.company_id)
+    fragment = label_render.render_labels_document(template, [label_render.escape_label_row(sample)])
     return LabelRenderResponse(
         html=label_render.wrap_preview_document(fragment),
         width_mm=body.width_mm,
@@ -64,8 +73,50 @@ async def preview_label_template(
 @router.post("/sample-row", response_model=LabelSampleRowResponse)
 async def sample_label_row(
     current: CurrentUser = Depends(require_permission("settings.manage")),
+    session: AsyncSession = Depends(get_db),
 ) -> LabelSampleRowResponse:
-    return LabelSampleRowResponse(row=LabelFieldRow(**label_render.sample_label_fields()))
+    row = await _sample_row_with_custom_variables(session, current.company_id)
+    return LabelSampleRowResponse(row=LabelFieldRow(**row))
+
+
+@router.post("/custom-variables/test", response_model=LabelCustomVariableTestResponse)
+async def test_label_custom_variables(
+    body: LabelCustomVariableTestRequest,
+    current: CurrentUser = Depends(require_permission("settings.manage")),
+    session: AsyncSession = Depends(get_db),
+) -> LabelCustomVariableTestResponse:
+    variables = label_custom_vars.normalize_custom_variables(
+        [item.model_dump() for item in body.custom_variables]
+    )
+    if body.product_id is None:
+        row = label_render.sample_label_fields()
+    else:
+        _template, rows, _quantities = await _load_label_rows(
+            session,
+            current,
+            LabelRenderRequest(product_ids=[body.product_id], price_type_id=body.price_type_id),
+            expand_copies=False,
+            raw=True,
+            include_barcode_src=False,
+            include_qr_src=False,
+            custom_variables=variables,
+            apply_custom_variables=False,
+        )
+        row = rows[0]
+    results = await asyncio.to_thread(label_custom_vars.test_variables, variables, row)
+    return LabelCustomVariableTestResponse(
+        results=[
+            LabelCustomVariableTestResult(name=item.name, value=item.value, error=item.error)
+            for item in results
+        ]
+    )
+
+
+async def _sample_row_with_custom_variables(session: AsyncSession, company_id: int) -> dict[str, str]:
+    settings = await label_templates_service.get_label_settings(session, company_id)
+    row = label_render.sample_label_fields()
+    await label_custom_vars.apply_custom_variables(settings.get("custom_variables"), [row])
+    return row
 
 
 @router.post("/rows", response_model=LabelRowsResponse)
@@ -125,11 +176,19 @@ async def print_product_labels(
         include_qr_src=False,
     )
     configured_name = settings["print"]["printer_name"]
+    active_engine = settings["print"].get("engine") or "html"
+    is_bartender = active_engine == "bartender"
+    bt_document = (
+        (settings["print"].get("bartender") or {}).get("document")
+        if is_bartender
+        else None
+    )
     requested_name = body.printer_name.strip() if isinstance(body.printer_name, str) else ""
     resolved_name, online_names = await gateway.resolve_label_printer(
         current.company_id,
         configured_name,
         body.station_id,
+        required_engine=active_engine,
     )
     if requested_name:
         matched = matching_printer_name(online_names, requested_name)
@@ -148,7 +207,7 @@ async def print_product_labels(
         )
     else:
         printer_name = resolved_name or configured_name
-    if body.html_pages is None:
+    if is_bartender or body.html_pages is None:
         pages: list[str | None] = [None] * len(rows)
     elif len(body.html_pages) != len(rows):
         raise bad_request("Label HTML count does not match products.", "INVALID_LABEL_HTML")
@@ -169,7 +228,9 @@ async def print_product_labels(
                 printer_name=printer_name,
                 copies=copies,
                 data=row,
-                html=page,
+                html=None if is_bartender else page,
+                engine="bartender" if is_bartender else None,
+                document=bt_document if is_bartender else None,
             )
         )
     if not jobs:
@@ -259,6 +320,8 @@ async def _load_label_rows(
     raw: bool = False,
     include_barcode_src: bool | None = None,
     include_qr_src: bool | None = None,
+    custom_variables: list[dict[str, Any]] | None = None,
+    apply_custom_variables: bool = True,
 ) -> tuple[dict, list[dict[str, str]], list[int]]:
     if settings is None:
         settings = await label_templates_service.get_label_settings(session, current.company_id)
@@ -282,7 +345,14 @@ async def _load_label_rows(
     if len(products) != len(product_ids):
         raise bad_request("One or more products could not be loaded.", "LABEL_PRODUCTS_NOT_FOUND")
     currency = label_render.currency_label(defaults.get("currency"))
-    uses_price_log = "current_price" in template_html or "old_price" in template_html
+    if custom_variables is None:
+        custom_variables = settings.get("custom_variables") or []
+    uses_price_log = (
+        "current_price" in template_html
+        or "old_price" in template_html
+        or _bartender_uses_price_log(settings)
+        or label_custom_vars.references_price_log(custom_variables)
+    )
     price_logs = (
         await fetch_item_price_logs(session, current.company_id, product_ids, body.price_type_id)
         if body.price_type_id and uses_price_log
@@ -299,16 +369,49 @@ async def _load_label_rows(
             repeats = [body.copies for _ in ordered]
     else:
         repeats = [1 for _ in ordered]
-    build_row = label_render.label_fields_from_product if raw else label_render.label_data_from_product
-    rows = [
-        build_row(
+    product_rows = [
+        label_render.label_fields_from_product(
             product,
             currency,
             price_logs.get(int(product["regos_item_id"])),
             include_barcode_src=include_barcode_src,
             include_qr_src=include_qr_src,
         )
-        for product, repeat in zip(ordered, repeats)
+        for product in ordered
+    ]
+    if apply_custom_variables:
+        await label_custom_vars.apply_custom_variables(custom_variables, product_rows)
+    if not raw:
+        product_rows = [label_render.escape_label_row(row) for row in product_rows]
+    rows = [
+        dict(row)
+        for row, repeat in zip(product_rows, repeats)
         for _ in range(repeat)
     ]
     return template, rows, quantities
+
+
+def _bartender_uses_price_log(settings: dict[str, Any]) -> bool:
+    print_cfg = settings.get("print") or {}
+    if print_cfg.get("engine") != "bartender":
+        return False
+    bt = print_cfg.get("bartender") or {}
+    doc_name = str(bt.get("document") or "").strip().casefold()
+    docs = bt.get("documents") or []
+    target = (
+        next(
+            (
+                item
+                for item in docs
+                if str(item.get("name") or "").strip().casefold() == doc_name
+            ),
+            None,
+        )
+        if doc_name
+        else (docs[0] if docs else None)
+    )
+    if not isinstance(target, dict):
+        return False
+    sources = {str(src).strip().casefold() for src in (target.get("data_sources") or [])}
+    return "current_price" in sources or "old_price" in sources
+

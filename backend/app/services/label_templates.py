@@ -2,6 +2,7 @@ import math
 import re
 import secrets
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -9,10 +10,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import bad_request, not_found
 from app.models import Company
+from app.services.label_custom_vars import (
+    CUSTOM_VARIABLES_KEY,
+    normalize_custom_variables,
+    validate_custom_variables,
+)
 
 LABEL_TEMPLATES_KEY = "label_templates"
 LABEL_PRINT_KEY = "label_print"
 DEFAULT_PRINTER_NAME = "Labels"
+ENGINE_HTML = "html"
+ENGINE_BARTENDER = "bartender"
 MAX_HTML_BYTES = 50_000
 MAX_RENDERED_HTML_BYTES = 500_000
 MAX_TEMPLATES = 50
@@ -102,7 +110,8 @@ async def get_label_settings(session: AsyncSession, company_id: int) -> dict[str
         company.settings = settings
         await session.flush()
 
-    return _public_settings(templates_state, print_state)
+    custom_variables = normalize_custom_variables(settings.get(CUSTOM_VARIABLES_KEY))
+    return _public_settings(templates_state, print_state, custom_variables)
 
 
 async def patch_label_templates(
@@ -128,7 +137,28 @@ async def patch_label_templates(
     settings[LABEL_TEMPLATES_KEY] = template_state
     company.settings = settings
     await session.flush()
-    return _public_settings(template_state, _normalize_print_settings(settings.get(LABEL_PRINT_KEY)))
+    return _public_settings(
+        template_state,
+        _normalize_print_settings(settings.get(LABEL_PRINT_KEY)),
+        current["custom_variables"],
+    )
+
+
+async def patch_label_custom_variables(
+    session: AsyncSession, company_id: int, custom_variables: list[Any]
+) -> dict[str, Any]:
+    company = await _get_company(session, company_id)
+    current = await get_label_settings(session, company_id)
+    variables = validate_custom_variables(custom_variables)
+    settings = dict(company.settings or {})
+    settings[CUSTOM_VARIABLES_KEY] = variables
+    company.settings = settings
+    await session.flush()
+    template_state = {
+        "templates": current["templates"],
+        "default_template_id": current["default_template_id"],
+    }
+    return _public_settings(template_state, current["print"], variables)
 
 
 async def patch_label_print(
@@ -136,10 +166,13 @@ async def patch_label_print(
 ) -> dict[str, Any]:
     company = await _get_company(session, company_id)
     current = await get_label_settings(session, company_id)
-    print_state = {
+    bartender_state = _normalize_bartender_state(current["print"].get("bartender"))
+    print_state: dict[str, Any] = {
         "printer_name": current["print"]["printer_name"],
         "token": current["print"]["token"],
         "services": current["print"]["services"],
+        "engine": current["print"].get("engine") or ENGINE_HTML,
+        "bartender": bartender_state,
     }
     if patch.get("services") is not None:
         print_state["services"] = patch["services"]
@@ -152,6 +185,26 @@ async def patch_label_print(
         print_state["printer_name"] = patch["printer_name"]
     if patch.get("regenerate_token"):
         print_state["token"] = secrets.token_urlsafe(32)
+    if "bartender_document" in patch and patch["bartender_document"] is not None:
+        raw_doc = patch["bartender_document"]
+        if not isinstance(raw_doc, str) or not raw_doc.strip():
+            raise bad_request("BarTender document is required.", "INVALID_BARTENDER_DOCUMENT")
+        doc_key = raw_doc.strip().casefold()
+        matched_doc = next(
+            (
+                item["name"]
+                for item in bartender_state["documents"]
+                if item["name"].casefold() == doc_key
+            ),
+            None,
+        )
+        if matched_doc is None:
+            raise bad_request(
+                "BarTender document is not reported by the connected Print Service.",
+                "INVALID_BARTENDER_DOCUMENT",
+            )
+        bartender_state["document"] = matched_doc
+        print_state["bartender"] = bartender_state
 
     print_state = _normalize_print_settings(print_state)
     settings = dict(company.settings or {})
@@ -162,7 +215,89 @@ async def patch_label_print(
         "templates": current["templates"],
         "default_template_id": current["default_template_id"],
     }
-    return _public_settings(template_state, print_state)
+    return _public_settings(template_state, print_state, current["custom_variables"])
+
+
+async def apply_station_engine(
+    session: AsyncSession,
+    company_id: int,
+    *,
+    station_id: str,
+    station_name: str = "",
+    engine: str,
+    version: str | None = None,
+    documents: list[dict[str, Any]] | None = None,
+    fallback_station: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    company = await _get_company(session, company_id)
+    current = await get_label_settings(session, company_id)
+    prev_print = current["print"]
+    prev_bt = _normalize_bartender_state(prev_print.get("bartender"))
+    norm_engine = (
+        ENGINE_BARTENDER
+        if isinstance(engine, str) and engine.strip().lower() == ENGINE_BARTENDER
+        else ENGINE_HTML
+    )
+
+    if norm_engine == ENGINE_BARTENDER:
+        docs = _normalize_bartender_documents(documents)
+        chosen = _pick_bartender_document(prev_bt.get("document"), docs)
+        next_engine = ENGINE_BARTENDER
+        next_bt = _normalize_bartender_state(
+            {
+                "version": version,
+                "documents": docs,
+                "document": chosen,
+                "station_id": station_id,
+                "station_name": station_name or None,
+                "reported_at": prev_bt.get("reported_at"),
+            }
+        )
+    elif fallback_station is not None:
+        fb_docs = _normalize_bartender_documents(fallback_station.get("documents"))
+        chosen = _pick_bartender_document(prev_bt.get("document"), fb_docs)
+        next_engine = ENGINE_BARTENDER
+        next_bt = _normalize_bartender_state(
+            {
+                "version": fallback_station.get("version"),
+                "documents": fb_docs,
+                "document": chosen,
+                "station_id": fallback_station.get("station_id"),
+                "station_name": fallback_station.get("station_name"),
+                "reported_at": prev_bt.get("reported_at"),
+            }
+        )
+    else:
+        next_engine = ENGINE_HTML
+        next_bt = prev_bt
+
+    prev_comparable = {k: v for k, v in prev_bt.items() if k != "reported_at"}
+    next_comparable = {k: v for k, v in next_bt.items() if k != "reported_at"}
+    changed = (prev_print.get("engine") != next_engine) or (prev_comparable != next_comparable)
+
+    if changed and next_engine == ENGINE_BARTENDER:
+        next_bt["reported_at"] = datetime.now(timezone.utc).isoformat()
+
+    print_state = _normalize_print_settings(
+        {
+            "printer_name": prev_print["printer_name"],
+            "token": prev_print["token"],
+            "services": prev_print["services"],
+            "engine": next_engine,
+            "bartender": next_bt,
+        }
+    )
+    if changed:
+        settings = dict(company.settings or {})
+        settings[LABEL_PRINT_KEY] = print_state
+        company.settings = settings
+        await session.flush()
+
+    template_state = {
+        "templates": current["templates"],
+        "default_template_id": current["default_template_id"],
+    }
+    return _public_settings(template_state, print_state, current["custom_variables"]), changed
 
 
 async def company_id_for_print_token(session: AsyncSession, token: str) -> int | None:
@@ -263,11 +398,16 @@ def find_template(settings: dict[str, Any], template_id: str | None) -> dict[str
     return match or templates[0]
 
 
-def _public_settings(templates_state: dict[str, Any], print_state: dict[str, Any]) -> dict[str, Any]:
+def _public_settings(
+    templates_state: dict[str, Any],
+    print_state: dict[str, Any],
+    custom_variables: list[dict[str, Any]],
+) -> dict[str, Any]:
     return {
         "templates": templates_state["templates"],
         "default_template_id": templates_state["default_template_id"],
         "print": print_state,
+        "custom_variables": custom_variables,
     }
 
 
@@ -519,10 +659,125 @@ def _normalize_print_settings(raw: Any) -> dict[str, Any]:
     else:
         services = _services_from_legacy(data.get("printer_name"))
     default = next(item for item in services if item["is_default"])
+    raw_engine = data.get("engine")
+    engine = (
+        ENGINE_BARTENDER
+        if isinstance(raw_engine, str) and raw_engine.strip().lower() == ENGINE_BARTENDER
+        else ENGINE_HTML
+    )
+    bartender = _normalize_bartender_state(data.get("bartender"))
     return {
         "printer_name": default["printer_name"],
         "token": token.strip(),
         "services": services,
+        "engine": engine,
+        "bartender": bartender,
+    }
+
+
+def _pick_bartender_document(
+    current_doc: Any, documents: list[dict[str, Any]]
+) -> str | None:
+    candidate = (
+        current_doc.strip()[:160]
+        if isinstance(current_doc, str) and current_doc.strip()
+        else None
+    )
+    if documents:
+        if candidate:
+            matched = next(
+                (
+                    item["name"]
+                    for item in documents
+                    if item["name"].casefold() == candidate.casefold()
+                ),
+                None,
+            )
+            if matched is not None:
+                return matched
+        return documents[0]["name"]
+    return None
+
+
+def _normalize_bartender_documents(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    docs: list[dict[str, Any]] = []
+    seen_docs: set[str] = set()
+    for item in raw[:200]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        clean_name = name.strip()[:160]
+        doc_key = clean_name.casefold()
+        if doc_key in seen_docs:
+            continue
+        seen_docs.add(doc_key)
+        raw_sources = item.get("data_sources")
+        if raw_sources is None:
+            raw_sources = item.get("dataSources")
+        sources: list[str] = []
+        seen_sources: set[str] = set()
+        if isinstance(raw_sources, list):
+            for src in raw_sources[:200]:
+                if not isinstance(src, str) or not src.strip():
+                    continue
+                clean_src = src.strip()[:120]
+                src_key = clean_src.casefold()
+                if src_key in seen_sources:
+                    continue
+                seen_sources.add(src_key)
+                sources.append(clean_src)
+        docs.append({"name": clean_name, "data_sources": sources})
+    return docs
+
+
+def _normalize_bartender_state(raw: Any) -> dict[str, Any]:
+    data = raw if isinstance(raw, dict) else {}
+    raw_version = data.get("version")
+    version = (
+        raw_version.strip()[:80]
+        if isinstance(raw_version, str) and raw_version.strip()
+        else None
+    )
+    documents = _normalize_bartender_documents(data.get("documents"))
+    raw_doc = data.get("document")
+    doc_candidate = (
+        raw_doc.strip()[:160]
+        if isinstance(raw_doc, str) and raw_doc.strip()
+        else None
+    )
+    if documents:
+        document = _pick_bartender_document(doc_candidate, documents)
+    else:
+        document = doc_candidate
+    raw_station_id = data.get("station_id")
+    station_id = (
+        raw_station_id.strip()[:120]
+        if isinstance(raw_station_id, str) and raw_station_id.strip()
+        else None
+    )
+    raw_station_name = data.get("station_name")
+    station_name = (
+        raw_station_name.strip()[:120]
+        if isinstance(raw_station_name, str) and raw_station_name.strip()
+        else None
+    )
+    raw_reported_at = data.get("reported_at")
+    reported_at = (
+        raw_reported_at.strip()[:64]
+        if isinstance(raw_reported_at, str) and raw_reported_at.strip()
+        else None
+    )
+    return {
+        "version": version,
+        "documents": documents,
+        "document": document,
+        "station_id": station_id,
+        "station_name": station_name,
+        "reported_at": reported_at,
     }
 
 

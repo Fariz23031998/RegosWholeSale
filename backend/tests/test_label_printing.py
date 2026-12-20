@@ -955,3 +955,260 @@ async def test_user_label_print_settings_persist_printer_name(client: AsyncClien
     assert cleared.status_code == 200
     assert cleared.json()["settings"]["printer_name"] is None
     assert cleared.json()["settings"]["use_warehouse_quantity"] is False
+
+
+def test_build_print_job_bartender_carries_document_and_omits_html() -> None:
+    job = build_print_job(
+        template_id="tpl-1",
+        printer_name="Labels",
+        copies=2,
+        data={"name": "Coffee", "price": "25000"},
+        html="<div>ignored</div>",
+        engine="bartender",
+        document="PriceTag.btw",
+    )
+    assert job["engine"] == "bartender"
+    assert job["document"] == "PriceTag.btw"
+    assert "html" not in job
+    assert job["data"] == {"name": "Coffee", "price": "25000"}
+
+
+@pytest.mark.asyncio
+async def test_gateway_routes_jobs_by_engine_and_keeps_receipts_on_all_stations(gateway_db) -> None:
+    html_sock = FakeSocket()
+    bt_sock = FakeSocket()
+    await gateway.register(
+        StationConn(
+            company_id=9,
+            station_id="html-pc",
+            station_name="HTML PC",
+            location_id=None,
+            printers=[
+                {"name": "Labels", "kind": "label", "enabled": True},
+                {"name": "Receipts", "kind": "receipt", "enabled": True},
+            ],
+            websocket=html_sock,
+            engine="html",
+        )
+    )
+    await gateway.register(
+        StationConn(
+            company_id=9,
+            station_id="bt-pc",
+            station_name="BT PC",
+            location_id=None,
+            printers=[
+                {"name": "Labels", "kind": "label", "enabled": True},
+                {"name": "Receipts", "kind": "receipt", "enabled": True},
+            ],
+            websocket=bt_sock,
+            engine="bartender",
+            bartender_version="11.3",
+            bartender_documents=[{"name": "PriceTag.btw", "data_sources": ["name", "price"]}],
+        )
+    )
+
+    bt_job = build_print_job(
+        template_id="tpl",
+        printer_name="Labels",
+        copies=1,
+        data={"name": "Milk"},
+        engine="bartender",
+        document="PriceTag.btw",
+    )
+    _, delivered_bt = await _enqueue(
+        gateway_db, company_id=9, printer_name="Labels", station_id=None, jobs=[bt_job]
+    )
+    assert delivered_bt == 1
+    assert len(bt_sock.sent) == 1
+    assert html_sock.sent == []
+
+    html_job = build_print_job(
+        template_id="tpl",
+        printer_name="Labels",
+        copies=1,
+        data={"name": "Bread"},
+    )
+    _, delivered_html = await _enqueue(
+        gateway_db, company_id=9, printer_name="Labels", station_id=None, jobs=[html_job]
+    )
+    assert delivered_html == 1
+    assert len(html_sock.sent) == 1
+    assert len(bt_sock.sent) == 1
+
+    # Receipts still deliver to a BarTender label station
+    receipt_job = build_print_job(
+        template_id="rcpt",
+        printer_name="Receipts",
+        copies=1,
+        data={"total": "100"},
+        html="<div>Receipt</div>",
+        kind="receipt",
+    )
+    _, delivered_rcpt = await _enqueue(
+        gateway_db, company_id=9, printer_name="Receipts", station_id="bt-pc", jobs=[receipt_job]
+    )
+    assert delivered_rcpt == 1
+    assert len(bt_sock.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_ws_auth_and_printers_switch_engine_and_print_bartender_jobs(
+    client: AsyncClient, gateway_db
+) -> None:
+    del gateway_db
+    reg = await register_owner(client, email="bt-flow@test.com", company_name="BT Flow")
+    access_token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    initial = await client.get("/api/v1/company/settings/label-templates", headers=headers)
+    assert initial.status_code == 200
+    print_token = initial.json()["settings"]["print"]["token"]
+    template_id = initial.json()["settings"]["templates"][0]["id"]
+    assert initial.json()["settings"]["print"]["engine"] == "html"
+
+    # Seed stored catalog defaults so /labels/print needs only item/getext
+    from app.services import settings as settings_service
+
+    me = await client.get("/api/v1/auth/me", headers=headers)
+    company_id = me.json()["company"]["id"]
+    import app.database as database_module
+    async with database_module.async_session_factory() as session:
+        await settings_service.patch_company_settings(
+            session,
+            company_id,
+            {
+                "regos_defaults": {
+                    "warehouse": {"id": 11, "name": "Main"},
+                    "price_type": {"id": 22, "name": "Retail"},
+                    "currency": {"id": 1, "name": "UZS", "code_chr": "UZS"},
+                }
+            },
+        )
+        await session.commit()
+
+    products_regos = AsyncMock(
+        return_value={
+            "ok": True,
+            "result": [_regos_item(101, "Green Tea", "4780000000012", 5)],
+        }
+    )
+
+    with TestClient(app) as sync_client:
+        with sync_client.websocket_connect("/print-gateway/ws") as ws:
+            ws.send_json(
+                {
+                    "type": "auth",
+                    "token": print_token,
+                    "stationId": "bt-station-1",
+                    "stationName": "Warehouse BT",
+                    "engine": "bartender",
+                    "bartender": {
+                        "version": "11.3",
+                        "documents": [
+                            {"name": "PriceTag.btw", "dataSources": ["name", "price", "barcode"]},
+                            {"name": "ShelfTag.btw", "dataSources": ["name", "price"]},
+                        ],
+                    },
+                    "printers": [{"name": "Labels", "kind": "label", "enabled": True}],
+                }
+            )
+            hello = ws.receive_json()
+            assert hello["type"] == "hello"
+
+            after_auth = await client.get("/api/v1/company/settings/label-templates", headers=headers)
+            print_cfg = after_auth.json()["settings"]["print"]
+            assert print_cfg["engine"] == "bartender"
+            assert print_cfg["bartender"]["version"] == "11.3"
+            assert print_cfg["bartender"]["document"] == "PriceTag.btw"
+            assert print_cfg["bartender"]["station_id"] == "bt-station-1"
+            assert [d["name"] for d in print_cfg["bartender"]["documents"]] == [
+                "PriceTag.btw",
+                "ShelfTag.btw",
+            ]
+
+            # Admin picks ShelfTag.btw; invalid document is rejected
+            bad_doc = await client.patch(
+                "/api/v1/company/settings/label-print",
+                headers=headers,
+                json={"bartender_document": "NonExistent.btw"},
+            )
+            assert bad_doc.status_code == 400
+
+            picked = await client.patch(
+                "/api/v1/company/settings/label-print",
+                headers=headers,
+                json={"bartender_document": "ShelfTag.btw"},
+            )
+            assert picked.status_code == 200
+            assert picked.json()["settings"]["print"]["bartender"]["document"] == "ShelfTag.btw"
+
+            # Print labels -> job carries engine=bartender, document=ShelfTag.btw, raw data, no html
+            with patch(
+                "app.services.regos_products.regos_async_api_request_for_company", products_regos
+            ):
+                printed = await client.post(
+                    "/api/v1/labels/print",
+                    headers=headers,
+                    json={
+                        "template_id": template_id,
+                        "product_ids": [101],
+                        "copies": 2,
+                        "warehouse_id": 11,
+                        "price_type_id": 22,
+                        "html_pages": ["<div>should-be-ignored</div>"],
+                    },
+                )
+            assert printed.status_code == 200, printed.text
+            assert printed.json()["delivered"] == 1
+
+            pushed = ws.receive_json()
+            assert pushed["type"] == "print"
+            job = pushed["job"]
+            assert job["engine"] == "bartender"
+            assert job["document"] == "ShelfTag.btw"
+            assert "html" not in job
+            assert job["copies"] == 2
+            assert job["data"]["name"] == "Green Tea"
+            assert job["data"]["barcode"] == "4780000000012"
+
+            # If ShelfTag.btw disappears in a "printers" update, document falls back to first doc
+            ws.send_json(
+                {
+                    "type": "printers",
+                    "engine": "bartender",
+                    "bartender": {
+                        "version": "11.3",
+                        "documents": [
+                            {"name": "OnlyTag.btw", "dataSources": ["name"]},
+                        ],
+                    },
+                    "printers": [{"name": "Labels", "kind": "label", "enabled": True}],
+                }
+            )
+            # Send a ping to synchronize with the ws loop processing "printers"
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json()["type"] == "pong"
+
+            after_fallback = await client.get(
+                "/api/v1/company/settings/label-templates", headers=headers
+            )
+            assert (
+                after_fallback.json()["settings"]["print"]["bartender"]["document"]
+                == "OnlyTag.btw"
+            )
+
+            # Station switches back to HTML -> company engine reverts to "html"
+            ws.send_json(
+                {
+                    "type": "printers",
+                    "engine": "html",
+                    "printers": [{"name": "Labels", "kind": "label", "enabled": True}],
+                }
+            )
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json()["type"] == "pong"
+
+            reverted = await client.get("/api/v1/company/settings/label-templates", headers=headers)
+            assert reverted.json()["settings"]["print"]["engine"] == "html"
+

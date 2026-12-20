@@ -14,12 +14,13 @@ This document describes how to create, edit, import, and maintain **product labe
 6. [CSS rules](#css-rules)
 7. [Placeholders](#placeholders)
 8. [Helpers](#helpers)
-9. [Barcode, QR, and product images](#barcode-qr-and-product-images)
-10. [Company logos](#company-logos)
-11. [Rendering pipeline notes](#rendering-pipeline-notes)
-12. [Security and validation rules](#security-and-validation-rules)
-13. [Common mistakes](#common-mistakes)
-14. [Complete examples](#complete-examples)
+9. [Custom variables](#custom-variables)
+10. [Barcode, QR, and product images](#barcode-qr-and-product-images)
+11. [Company logos](#company-logos)
+12. [Rendering pipeline notes](#rendering-pipeline-notes)
+13. [Security and validation rules](#security-and-validation-rules)
+14. [Common mistakes](#common-mistakes)
+15. [Complete examples](#complete-examples)
 
 ---
 
@@ -257,11 +258,24 @@ Syntax: `{{ name }}` or `{{name}}` (spaces optional). Only these fields are fill
 | `{{ sku }}` | SKU | |
 | `{{ category }}` | Category name | |
 | `{{ unit_name }}` | Unit (e.g. `pcs`) | |
+| `{{ unit }}` | Unit name | Same value as `unit_name` |
+| `{{ brand }}` | Brand name | |
+| `{{ color }}` | Color name | |
+| `{{ size }}` | Size name | |
+| `{{ country }}` | Country of origin | |
+| `{{ producer }}` | Producer / manufacturer | |
+| `{{ department }}` | Department name | |
+| `{{ fullname }}` | Full product name | |
+| `{{ description }}` | Product description | |
+| `{{ vat }}` | VAT name (e.g. `VAT 12%`) | |
+| `{{ vat_value }}` | VAT rate | Plain number string (`12`) |
 | `{{ date }}` | Print date when labels are generated | `M/D/YYYY` (e.g. `4/13/2023`) |
 | `{{ time }}` | Print time when labels are generated | `H:MM` 24-hour (e.g. `14:30`) |
 | `{{ barcode_src }}` | PNG data URI of barcode image | Use in `<img src="...">` |
 | `{{ qr_src }}` | PNG data URI of QR image | Use in `<img src="...">` |
 | `{{ image_src }}` | Product photo URL from catalog | `http(s)://` or `data:image/` only; empty if missing/unsafe |
+
+Missing references (no brand, no VAT, …) render as an empty string. Company [custom variables](#custom-variables) are available as placeholders too.
 
 Unknown placeholders render as empty string.
 
@@ -277,7 +291,16 @@ Sample preview row used by the editor:
 | code | `1001` |
 | articul / sku | `ART-1` |
 | category | `Grocery` |
-| unit_name | `pcs` |
+| unit_name / unit | `pcs` |
+| brand | `Acme` |
+| color | `Red` |
+| size | `XL` |
+| country | `Uzbekistan` |
+| producer | `Acme Foods LLC` |
+| department | `Food` |
+| fullname | `Sample product full name` |
+| description | `Sample product description` |
+| vat / vat_value | `VAT 12%` / `12` |
 | date | `4/13/2023` |
 | time | `14:30` |
 | image_src | small sample `data:image/svg+xml,...` |
@@ -286,17 +309,39 @@ Sample preview row used by the editor:
 
 ## Helpers
 
-Helpers are available in the **frontend** Handlebars engine (editor preview, browser print, and Print Service `html_pages` path).
+Helpers are available in the **frontend** Handlebars engine (editor preview, browser print, and Print Service `html_pages` path), in the Windows Print Service renderer, and in BarTender named data sources (see [Helpers in BarTender templates](#helpers-in-bartender-templates)).
 
 ### `formatNumber`
 
 ```handlebars
 {{formatNumber price}}
+{{formatNumber price "# ##0.00"}}
+{{formatNumber price "#,##0.00"}}
 ```
+
+Without a pattern:
 
 - Groups thousands with spaces: `123456` → `123 456`
 - Rounds to 2 decimals; drops `.00`: `123000.23433` → `123 000.23`
 - Empty / non-numeric → `""`
+
+With a pattern (second argument, in quotes):
+
+- `0` = required digit, `#` = optional digit.
+- A character between integer placeholders is the thousands separator. A space is always a thousands separator.
+- The decimal separator is the last separator when the pattern uses two different ones (`#,##0.00`, `#.##0,00`). With a single non-space separator, it is a thousands separator only when followed by exactly 3 placeholders in a pattern starting with `#` (`#,##0`); otherwise it is the decimal separator (`0.00`, `0.000`).
+- Decimals: `0` always printed, `#` dropped when zero.
+- Text before/after the placeholders is kept: `"# ##0 сум"`.
+- Rounds half away from zero. An invalid pattern falls back to the default format.
+
+| Pattern | `12000.234` | `12000` |
+|---------|-------------|---------|
+| `# ##0.00` | `12 000.23` | `12 000.00` |
+| `# ##0` | `12 000` | `12 000` |
+| `#,##0.00` | `12,000.23` | `12,000.00` |
+| `#.##0,00` | `12.000,23` | `12.000,00` |
+| `# ##0.##` | `12 000.23` | `12 000` |
+| `0.000` | `12000.234` | `12000.000` |
 
 Useful for display prices. Raw `{{ price }}` stays ungrouped.
 
@@ -345,6 +390,65 @@ Use this to split large prices across styled spans (e.g. large leading digits, s
 - Optional second argument overrides max width in **px** for that placement.
 - Emits a safe `<img>` (or nothing if the logo is missing).
 - Logo `src` values are always inline `data:image/...` stored on the template.
+
+### Helpers in BarTender templates
+
+When the station prints labels with BarTender (`.btw`), the same helpers work inside **named data sources**. Give a text object a named data source with any name and put the expression as its embedded value:
+
+| Named data source | Embedded value | Prints for `price = 12000.5` |
+|-------------------|----------------|------------------------------|
+| `price_main` | `{{numberPart price 0 -3}}` | `12` |
+| `price_tail` | `{{numberPart price -3}}` | `000` |
+| `price_fmt` | `{{formatNumber price "# ##0.00"}}` | `12 000.50` |
+
+- The Windows Print Service evaluates these before printing; BarTender Designer shows the raw expression.
+- Data sources named exactly like a backend field (`barcode`, `name`, `price`, …) still receive that field's value, even if they contain an expression.
+- `logoImg`, `barcode_src`, and arithmetic are not supported in BarTender expressions. Use a [custom variable](#custom-variables) for computed values.
+
+---
+
+## Custom variables
+
+Custom variables are company-wide label fields computed with JavaScript. Manage them in **Settings → Label templates → Custom variables**. They work in every print path: HTML templates (editor preview, browser print, Print Service) and BarTender documents.
+
+Each variable has:
+
+| Field | Rules |
+|-------|-------|
+| `name` | `^[a-z_][a-z0-9_]{0,39}$`, unique, must not be a built-in field (`name`, `price`, `brand`, …) |
+| `code` | Body of `function (item) { ... }`, max 4 KB |
+| `enabled` | Disabled variables are not evaluated |
+
+`item` holds every built-in field from the [Placeholders](#placeholders) table as strings, plus the values of custom variables listed **earlier** in the list (order matters; reorder with the arrows). The return value becomes a string: `null` / `undefined` become `""`, objects are JSON-encoded.
+
+```js
+// brand_size
+return [item.brand, item.size, item.color].filter(Boolean).join(" / ");
+```
+
+```js
+// price_per_kg: uses another field and number math
+const price = Number(item.price);
+return price ? (price / 0.5).toFixed(0) : "";
+```
+
+```js
+// discount_pct: needs a price type with price history
+const now = Number(item.current_price), was = Number(item.old_price);
+return was > now ? Math.round((1 - now / was) * 100) + "%" : "";
+```
+
+Use them like built-in fields:
+
+- **HTML:** `{{ brand_size }}`, `{{formatNumber price_per_kg "# ##0"}}`. Values are HTML-escaped.
+- **BarTender:** give a text object a named data source called exactly like the variable (`brand_size`). It can also be used inside helper expressions (`{{formatNumber price_per_kg}}`).
+
+Runtime rules:
+
+- Evaluated on the server in a QuickJS sandbox (no network, files, `require`, `fetch`, or timers). Limit: about 50 ms per variable per label, 16 MB memory.
+- A variable that throws, times out, or does not return a value yields `""`; the label still prints. Saving rejects code that does not compile.
+- Each variable gets a copy of `item`; changing `item.name` inside one variable does not affect the label or other variables.
+- Use **Test** in the editor to see the result against the sample product or a real product ID.
 
 ---
 
@@ -556,7 +660,7 @@ Upload a logo named `Primary` in the editor (or put it under `template.logos` in
 When asked to create or edit a label template:
 
 1. Confirm target size in mm → set both `paper` and CSS box to that size.
-2. Use only documented placeholders and helpers (`formatNumber`, `numberPart`, `formatDate`, `logoImg`).
+2. Use only documented placeholders, company custom variables, and helpers (`formatNumber`, `numberPart`, `formatDate`, `logoImg`).
 3. Separate HTML and CSS; produce importable `{ "version": 1, "template": { ... } }` when delivering a file.
 4. Include barcode via `{{ barcode_src }}` (QR via `{{ qr_src }}`, product photo via `{{ image_src }}` if requested).
 5. For company branding, upload logos and use `{{logoImg "Name"}}` (not remote logo URLs).

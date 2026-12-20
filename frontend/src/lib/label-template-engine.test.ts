@@ -17,6 +17,27 @@ describe("formatNumber", () => {
   it("prints nothing for an empty price", () => {
     expect(renderLabelSnippet("{{formatNumber price}}", { price: "" })).toBe("");
   });
+
+  // Same cases as FormatNumber_applies_pattern in the Windows Print Service tests.
+  it.each([
+    ["12000.12", "# ##0.00", "12 000.12"],
+    ["12000", "# ##0.00", "12 000.00"],
+    ["12000.4", "# ##0", "12 000"],
+    ["12000.23", "#,##0.00", "12,000.23"],
+    ["12000.23", "#.##0,00", "12.000,23"],
+    ["12000.1234", "0.000", "12000.123"],
+    ["12000", "# ##0.##", "12 000"],
+    ["12000.5", "# ##0.##", "12 000.5"],
+    ["1234567", "#,##0", "1,234,567"],
+    ["-1234.5", "#,##0.00", "-1,234.50"],
+    ["0.5", "# ##0.00", "0.50"],
+    ["12000", "# ##0 сум", "12 000 сум"],
+    ["12000.12", "", "12 000.12"],
+    ["12000.12", "abc", "12 000.12"],
+    ["abc", "# ##0", ""],
+  ])("formats %s with pattern %j as %j", (price, pattern, expected) => {
+    expect(renderLabelSnippet(`{{formatNumber price "${pattern}"}}`, { price })).toBe(expected);
+  });
 });
 
 describe("numberPart", () => {

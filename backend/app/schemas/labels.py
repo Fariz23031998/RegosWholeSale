@@ -1,8 +1,8 @@
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.label_templates import LabelTemplateLogo
+from app.schemas.label_templates import LabelCustomVariable, LabelTemplateLogo
 
 
 class LabelPrintRequest(BaseModel):
@@ -19,6 +19,9 @@ class LabelPrintRequest(BaseModel):
 
 
 class LabelFieldRow(BaseModel):
+    # Company custom variables are added as extra top-level string keys.
+    model_config = ConfigDict(extra="allow")
+
     name: str = ""
     price: str = ""
     current_price: str = ""
@@ -32,6 +35,17 @@ class LabelFieldRow(BaseModel):
     unit_name: str = ""
     date: str = ""
     time: str = ""
+    brand: str = ""
+    color: str = ""
+    country: str = ""
+    department: str = ""
+    description: str = ""
+    fullname: str = ""
+    producer: str = ""
+    size: str = ""
+    unit: str = ""
+    vat: str = ""
+    vat_value: str = ""
     barcode_src: str = ""
     qr_src: str = ""
     image_src: str = ""
@@ -67,6 +81,22 @@ class LabelPreviewRequest(BaseModel):
     height_mm: float = Field(default=40, gt=0, le=500)
 
 
+class LabelCustomVariableTestRequest(BaseModel):
+    custom_variables: list[LabelCustomVariable] = Field(default_factory=list, max_length=30)
+    product_id: int | None = Field(default=None, ge=1)
+    price_type_id: int | None = Field(default=None, ge=1)
+
+
+class LabelCustomVariableTestResult(BaseModel):
+    name: str
+    value: str
+    error: str | None = None
+
+
+class LabelCustomVariableTestResponse(BaseModel):
+    results: list[LabelCustomVariableTestResult]
+
+
 class LabelPrintResponse(BaseModel):
     job_ids: list[str]
     delivered: int
@@ -90,6 +120,7 @@ class LabelStation(BaseModel):
     station_id: str
     station_name: str
     location_id: str | None = None
+    engine: str = "html"
     online: bool = True
     matches_printer: bool = False
     printers: list[LabelStationPrinter] = Field(default_factory=list)

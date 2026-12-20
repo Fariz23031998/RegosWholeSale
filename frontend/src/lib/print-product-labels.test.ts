@@ -140,4 +140,27 @@ describe("printLabelsWithService", () => {
     expect(body.printer_name).toBe("Alpha");
     expect(body.station_id).toBeNull();
   });
+
+  it("filters stations by engine when BarTender mode is active", async () => {
+    const htmlStation: LabelStation = {
+      ...station("html-pc", "Alpha"),
+      engine: "html",
+    };
+    const btStation: LabelStation = {
+      ...station("bt-pc", "Labels"),
+      engine: "bartender",
+    };
+
+    await printLabelsWithService("token", {
+      ...baseTarget,
+      stationId: "bt-pc",
+      stations: [htmlStation, btStation],
+      engine: "bartender",
+    });
+
+    const body = vi.mocked(printProductLabels).mock.calls[0][1];
+    expect(body.station_id).toBe("bt-pc");
+    expect(body.printer_name).toBe("Labels");
+    expect(body.html_pages).toBeUndefined();
+  });
 });

@@ -36,6 +36,7 @@ def map_product(row: dict[str, Any]) -> dict[str, Any]:
         or str(regos_item_id)
     )
 
+    vat = item.get("vat") if isinstance(item.get("vat"), dict) else {}
     last_purchase_cost = row.get("last_purchase_cost")
 
     return {
@@ -66,4 +67,22 @@ def map_product(row: dict[str, Any]) -> dict[str, Any]:
         "conversion_factor": None,
         "secondary_price": None,
         "secondary_price_type_id": None,
+        "brand": _reference_name(item.get("brand")),
+        "color": _reference_name(item.get("color")),
+        "country": _reference_name(item.get("country")),
+        "department": _reference_name(item.get("department")),
+        "description": coerce_text(item.get("description")) or "",
+        "fullname": coerce_text(item.get("fullname")) or "",
+        "producer": _reference_name(item.get("producer")),
+        "size": _reference_name(item.get("size")),
+        "unit": unit_name,
+        "vat": coerce_text(vat.get("name")) or "",
+        "vat_value": coerce_number(vat.get("value")) if vat.get("value") is not None else None,
     }
+
+
+def _reference_name(value: Any) -> str:
+    """Regos references come as ``{"id", "name"}``; older payloads may send plain text."""
+    if isinstance(value, dict):
+        return coerce_text(value.get("name")) or ""
+    return coerce_text(value) or ""

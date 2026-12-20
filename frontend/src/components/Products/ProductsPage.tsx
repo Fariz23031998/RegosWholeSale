@@ -881,15 +881,21 @@ export function ProductsPage() {
           return;
         }
 
-        const [company, stations] = await Promise.all([
-          fetchLabelTemplates(token),
-          activePrefs.method === "service" ? fetchLabelStations(token) : Promise.resolve(null),
-        ]);
-        const templateOk = company.settings.templates.some((template) => template.id === templateId);
-        const service = company.settings.print.services.find(
-          (item) => item.id === activePrefs.service_id,
-        );
-        if (!templateOk || (activePrefs.method === "service" && !service)) {
+        const company = await fetchLabelTemplates(token);
+        const activeEngine =
+          company.settings.print.engine === "bartender" ? "bartender" : "html";
+        const effectiveMethod =
+          activeEngine === "bartender" ? "service" : activePrefs.method;
+        const stations =
+          effectiveMethod === "service" ? await fetchLabelStations(token) : null;
+        const templateOk =
+          activeEngine === "bartender" ||
+          company.settings.templates.some((template) => template.id === templateId);
+        const service =
+          company.settings.print.services.find((item) => item.id === activePrefs.service_id) ??
+          company.settings.print.services.find((item) => item.is_default) ??
+          company.settings.print.services[0];
+        if (!templateOk || (effectiveMethod === "service" && !service)) {
           setPrintError(
             !templateOk
               ? t("products.noTemplates", "No label template is configured.")
@@ -908,7 +914,7 @@ export function ProductsPage() {
           useWarehouseQuantity: activePrefs.use_warehouse_quantity,
           copiesByProductId: usePerProductCopies ? copiesByProductId : undefined,
         };
-        if (activePrefs.method === "browser") {
+        if (effectiveMethod === "browser") {
           setPrintHtml(await renderLabelsInBrowser(token, target));
           return;
         }
@@ -918,6 +924,7 @@ export function ProductsPage() {
           stationId: "",
           printerOverride: activePrefs.printer_name?.trim() ?? "",
           stations: stations?.stations ?? [],
+          engine: activeEngine,
         });
         if (result.pending > 0) {
           toast.info(t("print.queued", "Queued: will print when the Print Service connects."));

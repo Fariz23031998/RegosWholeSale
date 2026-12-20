@@ -1,5 +1,8 @@
 import { apiRequest, getApiBaseUrl } from "@/lib/api";
 import type {
+  LabelCustomVariablesPatchRequest,
+  LabelCustomVariableTestRequest,
+  LabelCustomVariableTestResponse,
   LabelPrintPatchRequest,
   LabelRenderResponse,
   LabelStationsResponse,
@@ -52,6 +55,28 @@ export async function patchLabelPrintSettings(
 ): Promise<LabelTemplatesResponse> {
   return apiRequest<LabelTemplatesResponse>("/api/v1/company/settings/label-print", {
     method: "PATCH",
+    token,
+    body,
+  });
+}
+
+export async function patchLabelCustomVariables(
+  token: string,
+  body: LabelCustomVariablesPatchRequest,
+): Promise<LabelTemplatesResponse> {
+  return apiRequest<LabelTemplatesResponse>("/api/v1/company/settings/label-custom-variables", {
+    method: "PATCH",
+    token,
+    body,
+  });
+}
+
+export async function testLabelCustomVariables(
+  token: string,
+  body: LabelCustomVariableTestRequest,
+): Promise<LabelCustomVariableTestResponse> {
+  return apiRequest<LabelCustomVariableTestResponse>("/api/v1/labels/custom-variables/test", {
+    method: "POST",
     token,
     body,
   });

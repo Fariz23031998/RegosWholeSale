@@ -30,6 +30,7 @@ type Props = {
   isNew: boolean;
   onClose: () => void;
   onSave: (template: LabelTemplate) => void;
+  customVariableNames?: string[];
 };
 
 type EditorTab = "html" | "css" | "visual";
@@ -55,7 +56,14 @@ function draftFromTemplate(template: LabelTemplate): LabelTemplate {
   return draft;
 }
 
-export function LabelTemplateEditorModal({ open, template, isNew, onClose, onSave }: Props) {
+export function LabelTemplateEditorModal({
+  open,
+  template,
+  isNew,
+  onClose,
+  onSave,
+  customVariableNames = [],
+}: Props) {
   const { t } = useLanguage();
   const token = useAuth((state) => state.accessToken);
   const [draft, setDraft] = useState<LabelTemplate | null>(null);
@@ -502,12 +510,22 @@ export function LabelTemplateEditorModal({ open, template, isNew, onClose, onSav
             <p className={styles.templateMeta}>
               {LABEL_PLACEHOLDERS.map((name) => `{{ ${name} }}`).join("  ")}
             </p>
+            {customVariableNames.length > 0 ? (
+              <>
+                <span className={styles.label}>
+                  {t("settings.labelTemplates.editor.customVariables", "Custom variables")}
+                </span>
+                <p className={styles.templateMeta}>
+                  {customVariableNames.map((name) => `{{ ${name} }}`).join("  ")}
+                </p>
+              </>
+            ) : null}
             <span className={styles.label}>
               {t("settings.labelTemplates.editor.helpers", "Helpers")}
             </span>
             <p className={styles.templateMeta}>
               {
-                '{{formatNumber price}}  {{numberPart price 0 3}}  {{numberPart price -3}}  {{formatDate date "DD.MM.YYYY"}}  {{logoImg "Name"}}'
+                '{{formatNumber price}}  {{formatNumber price "#,##0.00"}}  {{numberPart price 0 3}}  {{numberPart price -3}}  {{formatDate date "DD.MM.YYYY"}}  {{logoImg "Name"}}'
               }
             </p>
           </div>

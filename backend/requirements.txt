@@ -50,6 +50,7 @@ python-dotenv==1.2.2
 python-jose==3.5.0
 python-multipart==0.0.28
 PyYAML==6.0.3
+quickjs-ng==0.18.0.2
 requests==2.34.2
 resend==2.30.1
 rsa==4.9.1

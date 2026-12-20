@@ -24,6 +24,22 @@ export type LabelTemplate = {
   version: number;
 };
 
+export type LabelPrintEngine = "html" | "bartender";
+
+export type LabelBarTenderDocument = {
+  name: string;
+  data_sources: string[];
+};
+
+export type LabelBarTenderSettings = {
+  version?: string | null;
+  documents: LabelBarTenderDocument[];
+  document: string | null;
+  station_id?: string | null;
+  station_name?: string | null;
+  reported_at?: string | null;
+};
+
 export type LabelPrintService = {
   id: string;
   name: string;
@@ -35,12 +51,42 @@ export type LabelPrintSettings = {
   printer_name: string;
   token: string;
   services: LabelPrintService[];
+  engine?: LabelPrintEngine;
+  bartender?: LabelBarTenderSettings;
+};
+
+export type LabelCustomVariable = {
+  id: string;
+  name: string;
+  code: string;
+  enabled: boolean;
 };
 
 export type LabelTemplatesSettings = {
   templates: LabelTemplate[];
   default_template_id: string | null;
   print: LabelPrintSettings;
+  custom_variables?: LabelCustomVariable[];
+};
+
+export type LabelCustomVariablesPatchRequest = {
+  custom_variables: LabelCustomVariable[];
+};
+
+export type LabelCustomVariableTestRequest = {
+  custom_variables: LabelCustomVariable[];
+  product_id?: number | null;
+  price_type_id?: number | null;
+};
+
+export type LabelCustomVariableTestResult = {
+  name: string;
+  value: string;
+  error: string | null;
+};
+
+export type LabelCustomVariableTestResponse = {
+  results: LabelCustomVariableTestResult[];
 };
 
 export type LabelTemplatesResponse = {
@@ -56,6 +102,7 @@ export type LabelPrintPatchRequest = {
   printer_name?: string;
   regenerate_token?: boolean;
   services?: LabelPrintService[];
+  bartender_document?: string | null;
 };
 
 export type UserLabelPrintMethod = "service" | "browser";
@@ -92,6 +139,7 @@ export type LabelStation = {
   station_id: string;
   station_name: string;
   location_id: string | null;
+  engine?: LabelPrintEngine;
   online: boolean;
   matches_printer: boolean;
   printers: LabelStationPrinter[];
@@ -123,9 +171,22 @@ export type LabelFieldRow = {
   unit_name: string;
   date: string;
   time: string;
+  brand: string;
+  color: string;
+  country: string;
+  department: string;
+  description: string;
+  fullname: string;
+  producer: string;
+  size: string;
+  unit: string;
+  vat: string;
+  vat_value: string;
   barcode_src: string;
   qr_src: string;
   image_src: string;
+  /** Company custom variables (computed on the server). */
+  [key: string]: string;
 };
 
 export type LabelRowsResponse = {
@@ -162,6 +223,17 @@ export const LABEL_PLACEHOLDERS = [
   "unit_name",
   "date",
   "time",
+  "brand",
+  "color",
+  "country",
+  "department",
+  "description",
+  "fullname",
+  "producer",
+  "size",
+  "unit",
+  "vat",
+  "vat_value",
   "barcode_src",
   "qr_src",
   "image_src",

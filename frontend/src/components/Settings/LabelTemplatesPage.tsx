@@ -6,6 +6,7 @@ import {
   createLabelTemplate,
   fetchLabelStations,
   fetchLabelTemplates,
+  patchLabelCustomVariables,
   patchLabelPrintSettings,
   patchLabelTemplates,
   printGatewayUrl,
@@ -15,8 +16,17 @@ import { subscribeSettingsEvents } from "@/lib/settings-events";
 import { formatAuthError, useAuth } from "@/store/auth";
 import { normalizeReceiptTemplateLogos } from "@/lib/receipt-template-logos";
 import { LABEL_PRESETS, presetToNewTemplate, type LabelPreset } from "@/templates/labels";
-import type { LabelPrintService, LabelStation, LabelTemplate } from "@/types/label-templates";
+import {
+  LABEL_PLACEHOLDERS,
+  type LabelBarTenderSettings,
+  type LabelCustomVariable,
+  type LabelPrintEngine,
+  type LabelPrintService,
+  type LabelStation,
+  type LabelTemplate,
+} from "@/types/label-templates";
 import { Modal } from "@/components/posui/Modal";
+import { createLabelCustomVariable, LabelCustomVariableModal } from "./LabelCustomVariableModal";
 import { LabelPresetPreviewModal } from "./LabelPresetPreviewModal";
 import { LabelTemplateEditorModal } from "./LabelTemplateEditorModal";
 import styles from "./ReceiptTemplates.module.css";
@@ -27,7 +37,7 @@ type EditorState = {
   isNew: boolean;
 } | null;
 
-type PageTab = "printer" | "templates" | "samples";
+type PageTab = "printer" | "templates" | "variables" | "samples";
 
 function matchedServiceNames(station: LabelStation, services: LabelPrintService[]): string[] {
   return services
@@ -88,6 +98,8 @@ export function LabelTemplatesPage() {
   const [templates, setTemplates] = useState<LabelTemplate[]>([]);
   const [defaultTemplateId, setDefaultTemplateId] = useState<string | null>(null);
   const [services, setServices] = useState<LabelPrintService[]>([]);
+  const [printEngine, setPrintEngine] = useState<LabelPrintEngine>("html");
+  const [barTender, setBarTender] = useState<LabelBarTenderSettings | null>(null);
   const [serviceName, setServiceName] = useState("");
   const [servicePrinterName, setServicePrinterName] = useState("");
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
@@ -100,6 +112,8 @@ export function LabelTemplatesPage() {
   const [copied, setCopied] = useState("");
   const [editor, setEditor] = useState<EditorState>(null);
   const [previewPreset, setPreviewPreset] = useState<LabelPreset | null>(null);
+  const [customVariables, setCustomVariables] = useState<LabelCustomVariable[]>([]);
+  const [editingVariable, setEditingVariable] = useState<LabelCustomVariable | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const loadRef = useRef<() => Promise<void>>(async () => undefined);
 
@@ -117,7 +131,10 @@ export function LabelTemplatesPage() {
       );
       setDefaultTemplateId(response.settings.default_template_id);
       setServices(response.settings.print.services ?? []);
+      setPrintEngine(response.settings.print.engine === "bartender" ? "bartender" : "html");
+      setBarTender(response.settings.print.bartender ?? null);
       setGatewayToken(response.settings.print.token);
+      setCustomVariables(response.settings.custom_variables ?? []);
       const stationResponse = await fetchLabelStations(token);
       setStations(stationResponse.stations);
     } catch (err: unknown) {
@@ -176,6 +193,8 @@ export function LabelTemplatesPage() {
         regenerate_token: regenerate,
       });
       setServices(response.settings.print.services ?? []);
+      setPrintEngine(response.settings.print.engine === "bartender" ? "bartender" : "html");
+      setBarTender(response.settings.print.bartender ?? null);
       setGatewayToken(response.settings.print.token);
       return true;
     } catch (err: unknown) {
@@ -187,6 +206,69 @@ export function LabelTemplatesPage() {
       setSaving(false);
     }
   };
+
+  const persistBarTenderDocument = async (documentName: string) => {
+    if (!token || !canManageSettings || !documentName) return;
+    setSaving(true);
+    setError("");
+    try {
+      const response = await patchLabelPrintSettings(token, {
+        bartender_document: documentName,
+      });
+      setPrintEngine(response.settings.print.engine === "bartender" ? "bartender" : "html");
+      setBarTender(response.settings.print.bartender ?? null);
+    } catch (err: unknown) {
+      setError(
+        formatAuthError(err, t("settings.labelTemplates.errors.save", "Failed to save label templates")),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const persistCustomVariables = async (next: LabelCustomVariable[]) => {
+    if (!token || !canManageSettings) return false;
+    setSaving(true);
+    setError("");
+    try {
+      const response = await patchLabelCustomVariables(token, { custom_variables: next });
+      setCustomVariables(response.settings.custom_variables ?? []);
+      return true;
+    } catch (err: unknown) {
+      setError(
+        formatAuthError(
+          err,
+          t("settings.labelTemplates.customVariables.errors.save", "Failed to save custom variables"),
+        ),
+      );
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveCustomVariable = async (variable: LabelCustomVariable) => {
+    const exists = customVariables.some((item) => item.id === variable.id);
+    const next = exists
+      ? customVariables.map((item) => (item.id === variable.id ? variable : item))
+      : [...customVariables, variable];
+    if (await persistCustomVariables(next)) setEditingVariable(null);
+  };
+
+  const moveCustomVariable = (index: number, offset: -1 | 1) => {
+    const target = index + offset;
+    if (target < 0 || target >= customVariables.length) return;
+    const next = [...customVariables];
+    [next[index], next[target]] = [next[target], next[index]];
+    void persistCustomVariables(next);
+  };
+
+  const editingVariableIndex = editingVariable
+    ? customVariables.findIndex((item) => item.id === editingVariable.id)
+    : -1;
+  const variablesBeforeEditing = editingVariable
+    ? customVariables.slice(0, editingVariableIndex < 0 ? customVariables.length : editingVariableIndex)
+    : [];
 
   const resetServiceForm = () => {
     setServiceName("");
@@ -333,6 +415,15 @@ export function LabelTemplatesPage() {
         <button
           type="button"
           role="tab"
+          aria-selected={pageTab === "variables"}
+          className={`${styles.editorTab} ${pageTab === "variables" ? styles.editorTabActive : ""}`}
+          onClick={() => setPageTab("variables")}
+        >
+          {t("settings.labelTemplates.tabVariables", "Custom variables")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={pageTab === "samples"}
           className={`${styles.editorTab} ${pageTab === "samples" ? styles.editorTabActive : ""}`}
           onClick={() => setPageTab("samples")}
@@ -442,6 +533,112 @@ export function LabelTemplatesPage() {
         )}
 
         <label className={pageStyles.field}>
+          <span className={pageStyles.label}>
+            {t("settings.labelTemplates.engineLabel", "Label engine")}
+          </span>
+          <input
+            className={pageStyles.input}
+            readOnly
+            value={
+              printEngine === "bartender"
+                ? t(
+                    "settings.labelTemplates.engineBarTender",
+                    "Engine: BarTender (reported by station {{station}})",
+                    {
+                      station:
+                        barTender?.station_name ||
+                        barTender?.station_id ||
+                        t("settings.labelTemplates.printService", "Print Service"),
+                    },
+                  )
+                : t("settings.labelTemplates.engineHtml", "Engine: HTML")
+            }
+          />
+        </label>
+        {printEngine === "bartender" ? (
+          <>
+            <label className={pageStyles.field}>
+              <span className={pageStyles.label}>
+                {t("settings.labelTemplates.bartenderDocument", "BarTender document")}
+              </span>
+              {(barTender?.documents?.length ?? 0) > 0 ? (
+                <select
+                  className={pageStyles.input}
+                  value={barTender?.document ?? barTender?.documents?.[0]?.name ?? ""}
+                  disabled={!canManageSettings || saving}
+                  onChange={(event) => void persistBarTenderDocument(event.target.value)}
+                >
+                  {(barTender?.documents ?? []).map((doc) => (
+                    <option key={doc.name} value={doc.name}>
+                      {doc.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  className={pageStyles.input}
+                  readOnly
+                  value={t(
+                    "settings.labelTemplates.noBartenderDocs",
+                    "No .btw documents reported by the station yet.",
+                  )}
+                />
+              )}
+            </label>
+            {(() => {
+              const activeDocName = barTender?.document ?? barTender?.documents?.[0]?.name ?? "";
+              const activeDoc = (barTender?.documents ?? []).find(
+                (doc) => doc.name.toLowerCase() === activeDocName.toLowerCase(),
+              );
+              const scalarFields = LABEL_PLACEHOLDERS.filter((field) => !field.endsWith("_src"));
+              return (
+                <p className={pageStyles.sectionDesc}>
+                  {activeDoc
+                    ? activeDoc.data_sources.length > 0
+                      ? t(
+                          "settings.labelTemplates.bartenderDataSources",
+                          "Document data sources: {{sources}}",
+                          { sources: activeDoc.data_sources.join(", ") },
+                        )
+                      : t(
+                          "settings.labelTemplates.bartenderNoDataSources",
+                          "Selected document has no named data sources.",
+                        )
+                    : null}
+                  {activeDoc ? " · " : ""}
+                  {t(
+                    "settings.labelTemplates.bartenderBackendFields",
+                    "Backend fields: {{fields}}",
+                    { fields: scalarFields.join(", ") },
+                  )}
+                  {customVariables.some((item) => item.enabled) ? (
+                    <>
+                      {" · "}
+                      {t(
+                        "settings.labelTemplates.bartenderCustomVariables",
+                        "Custom variables: {{names}}",
+                        {
+                          names: customVariables
+                            .filter((item) => item.enabled)
+                            .map((item) => item.name)
+                            .join(", "),
+                        },
+                      )}
+                    </>
+                  ) : null}
+                  {" · "}
+                  {t(
+                    "settings.labelTemplates.bartenderHelpers",
+                    "Data sources can also contain helpers, e.g. {{example}}",
+                    { example: '{{numberPart price 0 -3}}, {{formatNumber price "# ##0.00"}}' },
+                  )}
+                </p>
+              );
+            })()}
+          </>
+        ) : null}
+
+        <label className={pageStyles.field}>
           <span className={pageStyles.label}>{t("settings.labelTemplates.gatewayUrl", "WebSocket URL")}</span>
           <input className={pageStyles.input} readOnly value={gatewayUrl} />
         </label>
@@ -505,6 +702,7 @@ export function LabelTemplatesPage() {
                   </div>
                   <div className={styles.templateMeta}>
                     {t("settings.labelTemplates.stationOnline", "Online")}
+                    {station.engine === "bartender" ? " · BarTender" : " · HTML"}
                     {station.printers.some((printer) => printer.enabled)
                       ? ` · ${station.printers
                           .filter((printer) => printer.enabled)
@@ -622,6 +820,92 @@ export function LabelTemplatesPage() {
           ))}
         </div>
       </section>
+      ) : pageTab === "variables" ? (
+      <section className={pageStyles.section}>
+        <p className={pageStyles.sectionDesc}>
+          {t(
+            "settings.labelTemplates.customVariables.hint",
+            "Build your own label fields with JavaScript. Each variable is the body of function (item) and its result is printed as text. Use it in HTML templates as {{example}}, or name a BarTender data source after the variable.",
+            { example: "{{ variable_name }}" },
+          )}
+        </p>
+        {canManageSettings ? (
+          <div className={styles.toolbar}>
+            <button
+              type="button"
+              className={pageStyles.btn}
+              disabled={loading || saving}
+              onClick={() => setEditingVariable(createLabelCustomVariable())}
+            >
+              {t("settings.labelTemplates.customVariables.add", "Add variable")}
+            </button>
+          </div>
+        ) : null}
+        {customVariables.length === 0 ? (
+          <p className={pageStyles.note}>
+            {t("settings.labelTemplates.customVariables.empty", "No custom variables yet.")}
+          </p>
+        ) : (
+          <div className={styles.templateList}>
+            {customVariables.map((variable, index) => (
+              <div key={variable.id} className={styles.templateRow}>
+                <div className={styles.templateMain}>
+                  <div className={styles.templateName}>
+                    {`{{ ${variable.name} }}`}
+                    {!variable.enabled ? (
+                      <span className={styles.defaultBadge}>
+                        {t("settings.labelTemplates.customVariables.disabled", "Disabled")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className={styles.templateMeta}>
+                    <code>{variable.code.length > 120 ? `${variable.code.slice(0, 120)}…` : variable.code}</code>
+                  </div>
+                </div>
+                {canManageSettings ? (
+                  <div className={styles.templateActions}>
+                    <button
+                      type="button"
+                      className={styles.actionBtn}
+                      disabled={saving || index === 0}
+                      onClick={() => moveCustomVariable(index, -1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.actionBtn}
+                      disabled={saving || index === customVariables.length - 1}
+                      onClick={() => moveCustomVariable(index, 1)}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.actionBtn}
+                      onClick={() => setEditingVariable(variable)}
+                    >
+                      {t("settings.labelTemplates.edit", "Edit")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+                      disabled={saving}
+                      onClick={() =>
+                        void persistCustomVariables(
+                          customVariables.filter((item) => item.id !== variable.id),
+                        )
+                      }
+                    >
+                      {t("settings.labelTemplates.delete", "Delete")}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
       ) : (
       <section className={pageStyles.section}>
         <p className={styles.templateMeta}>
@@ -730,6 +1014,19 @@ export function LabelTemplatesPage() {
             : templates.map((item) => (item.id === saved.id ? saved : item));
           void persistTemplates(next, defaultTemplateId).then(() => setEditor(null));
         }}
+        customVariableNames={customVariables.filter((item) => item.enabled).map((item) => item.name)}
+      />
+
+      <LabelCustomVariableModal
+        open={editingVariable != null}
+        variable={editingVariable}
+        previous={variablesBeforeEditing}
+        takenNames={customVariables
+          .filter((item) => item.id !== editingVariable?.id)
+          .map((item) => item.name)}
+        saving={saving}
+        onClose={() => setEditingVariable(null)}
+        onSave={(variable) => void saveCustomVariable(variable)}
       />
 
       <LabelPresetPreviewModal

@@ -19,6 +19,8 @@ from app.models.print_job import (
 
 PRINTER_KIND_LABEL = "label"
 PRINTER_KIND_RECEIPT = "receipt"
+ENGINE_HTML = "html"
+ENGINE_BARTENDER = "bartender"
 MAX_ATTEMPTS = 3
 JOB_TTL = timedelta(hours=24)
 PRUNE_AFTER = timedelta(days=7)
@@ -44,6 +46,79 @@ def job_printer_kind(payload: dict[str, Any] | None) -> str:
     return kind or PRINTER_KIND_LABEL
 
 
+def normalize_engine_name(raw: Any) -> str:
+    if isinstance(raw, str) and raw.strip().lower() == ENGINE_BARTENDER:
+        return ENGINE_BARTENDER
+    return ENGINE_HTML
+
+
+def normalize_engine_info(
+    raw_engine: Any, raw_bartender: Any = None
+) -> tuple[str, str | None, list[dict[str, Any]]]:
+    engine = normalize_engine_name(raw_engine)
+    if engine != ENGINE_BARTENDER:
+        return ENGINE_HTML, None, []
+    if not isinstance(raw_bartender, dict):
+        return ENGINE_BARTENDER, None, []
+
+    raw_version = raw_bartender.get("version")
+    version = (
+        raw_version.strip()[:80]
+        if isinstance(raw_version, str) and raw_version.strip()
+        else None
+    )
+
+    raw_docs = raw_bartender.get("documents")
+    documents: list[dict[str, Any]] = []
+    seen_docs: set[str] = set()
+    if isinstance(raw_docs, list):
+        for item in raw_docs[:200]:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            clean_name = name.strip()[:160]
+            doc_key = clean_name.casefold()
+            if doc_key in seen_docs:
+                continue
+            seen_docs.add(doc_key)
+
+            raw_sources = item.get("dataSources")
+            if raw_sources is None:
+                raw_sources = item.get("data_sources")
+            sources: list[str] = []
+            seen_sources: set[str] = set()
+            if isinstance(raw_sources, list):
+                for src in raw_sources[:200]:
+                    if not isinstance(src, str) or not src.strip():
+                        continue
+                    clean_src = src.strip()[:120]
+                    src_key = clean_src.casefold()
+                    if src_key in seen_sources:
+                        continue
+                    seen_sources.add(src_key)
+                    sources.append(clean_src)
+
+            documents.append({"name": clean_name, "data_sources": sources})
+
+    return ENGINE_BARTENDER, version, documents
+
+
+def job_required_engine(payload: dict[str, Any] | None) -> str | None:
+    if job_printer_kind(payload) != PRINTER_KIND_LABEL:
+        return None
+    if isinstance(payload, dict):
+        return normalize_engine_name(payload.get("engine"))
+    return ENGINE_HTML
+
+
+def _station_matches_engine(station_engine: str | None, required_engine: str | None) -> bool:
+    if required_engine is None:
+        return True
+    return normalize_engine_name(station_engine) == normalize_engine_name(required_engine)
+
+
 @dataclass
 class StationConn:
     company_id: int
@@ -52,6 +127,9 @@ class StationConn:
     location_id: str | None
     printers: list[dict[str, Any]]
     websocket: Any
+    engine: str = ENGINE_HTML
+    bartender_version: str | None = None
+    bartender_documents: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -63,6 +141,7 @@ class PrintGateway:
         self.stations.clear()
 
     async def register(self, station: StationConn) -> None:
+        station.engine = normalize_engine_name(station.engine)
         async with self.lock:
             self.stations[self._key(station.company_id, station.station_id)] = station
 
@@ -74,19 +153,60 @@ class PrintGateway:
                 self.stations.pop(key, None)
 
     async def update_printers(
-        self, company_id: int, station_id: str, printers: list[dict[str, Any]]
+        self,
+        company_id: int,
+        station_id: str,
+        printers: list[dict[str, Any]],
+        *,
+        engine: str | None = None,
+        bartender_version: str | None = None,
+        bartender_documents: list[dict[str, Any]] | None = None,
     ) -> None:
         async with self.lock:
             current = self.stations.get(self._key(company_id, station_id))
             if current is not None:
                 current.printers = printers
+                if engine is not None:
+                    current.engine = normalize_engine_name(engine)
+                    current.bartender_version = (
+                        bartender_version if current.engine == ENGINE_BARTENDER else None
+                    )
+                    current.bartender_documents = (
+                        list(bartender_documents or [])
+                        if current.engine == ENGINE_BARTENDER
+                        else []
+                    )
+
+    async def active_bartender_stations(
+        self, company_id: int, *, exclude_station_id: str | None = None
+    ) -> list[StationConn]:
+        async with self.lock:
+            stations = [
+                station
+                for station in self.stations.values()
+                if station.company_id == company_id
+                and normalize_engine_name(station.engine) == ENGINE_BARTENDER
+                and (not exclude_station_id or station.station_id != exclude_station_id)
+            ]
+        stations.sort(key=lambda s: s.station_id)
+        return stations
 
     async def pending_payloads(
-        self, company_id: int, station_id: str, printers: list[dict[str, Any]]
+        self,
+        company_id: int,
+        station_id: str,
+        printers: list[dict[str, Any]],
+        *,
+        station_engine: str | None = None,
+        include_in_flight_for_self: bool = True,
     ) -> list[dict[str, Any]]:
         """Claim deliverable jobs for a (re)connecting station and return their payloads."""
         async with self.lock:
             stations = self._company_stations(company_id, None)
+            current_station = self.stations.get(self._key(company_id, station_id))
+        effective_engine = normalize_engine_name(
+            station_engine if station_engine is not None else (current_station.engine if current_station else ENGINE_HTML)
+        )
         online_ids = {station.station_id for station in stations}
         now = _utcnow()
         payloads: list[dict[str, Any]] = []
@@ -109,10 +229,32 @@ class PrintGateway:
                 assigned = job.assigned_station_id
                 if assigned and assigned != station_id and assigned in online_ids:
                     continue
+                if (
+                    not include_in_flight_for_self
+                    and job.status == PRINT_JOB_SENT
+                    and assigned == station_id
+                ):
+                    continue
                 kind = job_printer_kind(job.payload)
-                scoped = [s for s in stations if not job.station_id or s.station_id == job.station_id]
-                resolved = _resolve_printer_name(scoped, job.printer_name, kind)
-                if resolved is None or not _has_printer(printers, resolved, kind):
+                req_engine = job_required_engine(job.payload)
+                if not _station_matches_engine(effective_engine, req_engine):
+                    continue
+                scoped = [
+                    s
+                    for s in stations
+                    if (not job.station_id or s.station_id == job.station_id)
+                    and _station_matches_engine(s.engine, req_engine)
+                ]
+                resolved = _resolve_printer_name(
+                    scoped, job.printer_name, kind, required_engine=req_engine
+                )
+                if resolved is None or not _has_printer(
+                    printers,
+                    resolved,
+                    kind,
+                    station_engine=effective_engine,
+                    required_engine=req_engine,
+                ):
                     continue
                 if not _names_match(job.printer_name, resolved):
                     job.printer_name = resolved
@@ -124,10 +266,19 @@ class PrintGateway:
         return payloads
 
     async def resolve_label_printer(
-        self, company_id: int, printer_name: str, station_id: str | None
+        self,
+        company_id: int,
+        printer_name: str,
+        station_id: str | None,
+        *,
+        required_engine: str | None = None,
     ) -> tuple[str | None, list[str]]:
         return await self.resolve_printer(
-            company_id, printer_name, station_id, PRINTER_KIND_LABEL
+            company_id,
+            printer_name,
+            station_id,
+            PRINTER_KIND_LABEL,
+            required_engine=required_engine,
         )
 
     async def resolve_printer(
@@ -136,12 +287,20 @@ class PrintGateway:
         printer_name: str,
         station_id: str | None,
         kind: str,
+        *,
+        required_engine: str | None = None,
     ) -> tuple[str | None, list[str]]:
         async with self.lock:
-            stations = self._company_stations(company_id, station_id)
+            stations = [
+                station
+                for station in self._company_stations(company_id, station_id)
+                if _station_matches_engine(station.engine, required_engine)
+            ]
             return (
-                _resolve_printer_name(stations, printer_name, kind),
-                _online_printer_names(stations, kind),
+                _resolve_printer_name(
+                    stations, printer_name, kind, required_engine=required_engine
+                ),
+                _online_printer_names(stations, kind, required_engine=required_engine),
             )
 
     def _company_stations(self, company_id: int, station_id: str | None) -> list[StationConn]:
@@ -168,8 +327,19 @@ class PrintGateway:
         planned: list[tuple[dict[str, Any], list[StationConn]]] = []
         for payload in jobs:
             kind = job_printer_kind(payload)
+            req_engine = job_required_engine(payload)
             candidates = sorted(
-                (s for s in stations if _has_printer(s.printers, printer_name, kind)),
+                (
+                    s
+                    for s in stations
+                    if _has_printer(
+                        s.printers,
+                        printer_name,
+                        kind,
+                        station_engine=s.engine,
+                        required_engine=req_engine,
+                    )
+                ),
                 key=lambda s: s.station_id,
             )
             session.add(
@@ -239,6 +409,8 @@ class PrintGateway:
         company_id: int,
         printer_name: str,
         kind: str = PRINTER_KIND_LABEL,
+        *,
+        required_engine: str | None = None,
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for station in self.stations.values():
@@ -250,8 +422,15 @@ class PrintGateway:
                     "station_id": station.station_id,
                     "station_name": station.station_name,
                     "location_id": station.location_id,
+                    "engine": normalize_engine_name(station.engine),
                     "online": True,
-                    "matches_printer": _has_printer(station.printers, printer_name, kind),
+                    "matches_printer": _has_printer(
+                        station.printers,
+                        printer_name,
+                        kind,
+                        station_engine=station.engine,
+                        required_engine=required_engine,
+                    ),
                     "printers": printers,
                 }
             )
@@ -271,8 +450,15 @@ def build_print_job(
     data: dict[str, Any],
     html: str | None = None,
     kind: str = PRINTER_KIND_LABEL,
+    engine: str | None = None,
+    document: str | None = None,
 ) -> dict[str, Any]:
     job_kind = (kind or PRINTER_KIND_LABEL).strip().lower() or PRINTER_KIND_LABEL
+    is_bartender = (
+        job_kind == PRINTER_KIND_LABEL
+        and isinstance(engine, str)
+        and engine.strip().lower() == ENGINE_BARTENDER
+    )
     job: dict[str, Any] = {
         "id": str(uuid.uuid4()),
         "kind": job_kind,
@@ -281,8 +467,15 @@ def build_print_job(
         "copies": max(1, min(int(copies), 99)),
         "data": data,
     }
-    if html:
-        job["html"] = html
+    if is_bartender:
+        job["engine"] = ENGINE_BARTENDER
+        if isinstance(document, str) and document.strip():
+            job["document"] = document.strip()
+    else:
+        if isinstance(engine, str) and engine.strip().lower() == ENGINE_HTML:
+            job["engine"] = ENGINE_HTML
+        if html:
+            job["html"] = html
     return job
 
 
@@ -341,10 +534,17 @@ def _enabled_label_names(printers: list[dict[str, Any]]) -> list[str]:
     return _enabled_printer_names(printers, PRINTER_KIND_LABEL)
 
 
-def _online_printer_names(stations: list[StationConn], kind: str) -> list[str]:
+def _online_printer_names(
+    stations: list[StationConn],
+    kind: str,
+    *,
+    required_engine: str | None = None,
+) -> list[str]:
     names: list[str] = []
     seen: set[str] = set()
     for station in stations:
+        if not _station_matches_engine(station.engine, required_engine):
+            continue
         for name in _enabled_printer_names(station.printers, kind):
             key = name.casefold()
             if key in seen:
@@ -359,9 +559,13 @@ def _online_label_names(stations: list[StationConn]) -> list[str]:
 
 
 def _resolve_printer_name(
-    stations: list[StationConn], printer_name: str, kind: str
+    stations: list[StationConn],
+    printer_name: str,
+    kind: str,
+    *,
+    required_engine: str | None = None,
 ) -> str | None:
-    names = _online_printer_names(stations, kind)
+    names = _online_printer_names(stations, kind, required_engine=required_engine)
     for name in names:
         if _names_match(name, printer_name):
             return name
@@ -374,7 +578,16 @@ def _resolve_label_printer_name(stations: list[StationConn], printer_name: str) 
     return _resolve_printer_name(stations, printer_name, PRINTER_KIND_LABEL)
 
 
-def _has_printer(printers: list[dict[str, Any]], printer_name: str, kind: str) -> bool:
+def _has_printer(
+    printers: list[dict[str, Any]],
+    printer_name: str,
+    kind: str,
+    *,
+    station_engine: str | None = None,
+    required_engine: str | None = None,
+) -> bool:
+    if not _station_matches_engine(station_engine, required_engine):
+        return False
     return any(
         _names_match(name, printer_name)
         for name in _enabled_printer_names(printers, kind)

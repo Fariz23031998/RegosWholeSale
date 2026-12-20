@@ -11,6 +11,7 @@ from app.schemas.pos import (
     UserPosSettingsResponse,
 )
 from app.schemas.label_templates import (
+    LabelCustomVariablesPatchRequest,
     LabelPrintPatchRequest,
     LabelTemplatesPatchRequest,
     LabelTemplatesResponse,
@@ -388,6 +389,26 @@ async def patch_company_label_print(
         current.company_id,
         scope="company",
         namespace="label_print",
+    )
+    return LabelTemplatesResponse(settings=settings)
+
+
+@router.patch("/company/settings/label-custom-variables", response_model=LabelTemplatesResponse)
+async def patch_company_label_custom_variables(
+    body: LabelCustomVariablesPatchRequest,
+    current: CurrentUser = Depends(require_permission("settings.manage")),
+    session: AsyncSession = Depends(get_db),
+) -> LabelTemplatesResponse:
+    settings = await label_templates_service.patch_label_custom_variables(
+        session,
+        current.company_id,
+        [item.model_dump() for item in body.custom_variables],
+    )
+    await notify_settings_updated(
+        session,
+        current.company_id,
+        scope="company",
+        namespace="label_templates",
     )
     return LabelTemplatesResponse(settings=settings)
 

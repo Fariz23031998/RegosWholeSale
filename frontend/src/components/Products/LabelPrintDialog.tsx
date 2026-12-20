@@ -15,7 +15,14 @@ import {
   RenderLabelError,
 } from "@/lib/print-product-labels";
 import { formatAuthError, useAuth } from "@/store/auth";
-import type { LabelPrintService, LabelStation, LabelTemplate, UserLabelPrintMethod } from "@/types/label-templates";
+import type {
+  LabelBarTenderSettings,
+  LabelPrintEngine,
+  LabelPrintService,
+  LabelStation,
+  LabelTemplate,
+  UserLabelPrintMethod,
+} from "@/types/label-templates";
 import styles from "./Products.module.css";
 
 type Props = {
@@ -51,6 +58,8 @@ export function LabelPrintDialog({
   const token = useAuth((state) => state.accessToken);
   const [templates, setTemplates] = useState<LabelTemplate[]>([]);
   const [templateId, setTemplateId] = useState<string>("");
+  const [printEngine, setPrintEngine] = useState<LabelPrintEngine>("html");
+  const [barTender, setBarTender] = useState<LabelBarTenderSettings | null>(null);
   const [services, setServices] = useState<LabelPrintService[]>([]);
   const [serviceId, setServiceId] = useState("");
   const [copies, setCopies] = useState(1);
@@ -81,6 +90,8 @@ export function LabelPrintDialog({
             response.settings.templates[0]?.id ??
             "",
         );
+        setPrintEngine(response.settings.print.engine === "bartender" ? "bartender" : "html");
+        setBarTender(response.settings.print.bartender ?? null);
         setServices(nextServices);
         setServiceId(defaultService?.id ?? "");
       })
@@ -100,20 +111,21 @@ export function LabelPrintDialog({
   }, [open, preferencePrinterName, preferenceServiceId, preferenceTemplateId, t, token]);
 
   useEffect(() => {
-    if (!printHtml) return;
+    if (!printHtml || printEngine === "bartender") return;
     const timer = window.setTimeout(() => window.print(), 50);
     return () => window.clearTimeout(timer);
-  }, [printHtml]);
+  }, [printEngine, printHtml]);
 
   if (!open) return null;
 
+  const isBarTender = printEngine === "bartender";
   const selectedService =
     services.find((service) => service.id === serviceId) ??
     services.find((service) => service.is_default) ??
     services[0];
   const selectedPrinterName = selectedService?.printer_name ?? "";
-  const matchingStations = stationsForPrinter(stations, selectedPrinterName);
-  const connectedLabelNames = labelPrinterNames(stations);
+  const matchingStations = stationsForPrinter(stations, selectedPrinterName, printEngine);
+  const connectedLabelNames = labelPrinterNames(stations, printEngine);
   const matchedPrinter = matchingStations.length > 0;
   const printerOptions = (() => {
     const names = [...connectedLabelNames];
@@ -145,6 +157,7 @@ export function LabelPrintDialog({
         stationId,
         printerOverride,
         stations,
+        engine: printEngine,
       });
       if (result.pending > 0) {
         toast.info(t("print.queued", "Queued: will print when the Print Service connects."));
@@ -183,7 +196,7 @@ export function LabelPrintDialog({
   };
 
   const printInBrowser = async () => {
-    if (!token) return;
+    if (!token || isBarTender) return;
     setBusy("browser");
     setError("");
     try {
@@ -212,7 +225,7 @@ export function LabelPrintDialog({
     <Button
       key="service"
       type="button"
-      variant={preferenceMethod === "browser" ? "secondary" : "primary"}
+      variant={!isBarTender && preferenceMethod === "browser" ? "secondary" : "primary"}
       disabled={busy != null || productIds.length === 0}
       onClick={() => void printWithService()}
     >
@@ -240,20 +253,37 @@ export function LabelPrintDialog({
         elevated
       >
         <div className={styles.dialogFields}>
-          <label className={styles.field}>
-            <span className={styles.label}>{t("products.template", "Template")}</span>
-            <select
-              className={styles.select}
-              value={templateId}
-              onChange={(event) => setTemplateId(event.target.value)}
-            >
-              {templates.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {isBarTender ? (
+            <label className={styles.field}>
+              <span className={styles.label}>
+                {t("settings.labelTemplates.bartenderDocument", "BarTender document")}
+              </span>
+              <input
+                className={styles.input}
+                readOnly
+                value={
+                  barTender?.document ||
+                  barTender?.documents?.[0]?.name ||
+                  t("settings.labelTemplates.default", "Default")
+                }
+              />
+            </label>
+          ) : (
+            <label className={styles.field}>
+              <span className={styles.label}>{t("products.template", "Template")}</span>
+              <select
+                className={styles.select}
+                value={templateId}
+                onChange={(event) => setTemplateId(event.target.value)}
+              >
+                {templates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {services.length > 1 ? (
             <label className={styles.field}>
               <span className={styles.label}>{t("products.service", "Print service")}</span>
@@ -348,7 +378,9 @@ export function LabelPrintDialog({
           ) : null}
           {error ? <p className={styles.error}>{error}</p> : null}
           <div className={styles.dialogActions}>
-            {preferenceMethod === "browser" ? (
+            {isBarTender ? (
+              serviceButton
+            ) : preferenceMethod === "browser" ? (
               <>
                 {browserButton}
                 {serviceButton}
@@ -362,9 +394,11 @@ export function LabelPrintDialog({
           </div>
         </div>
       </Modal>
-      <PrintAreaPortal active={Boolean(printHtml)}>
-        <div dangerouslySetInnerHTML={{ __html: printHtml }} />
-      </PrintAreaPortal>
+      {!isBarTender ? (
+        <PrintAreaPortal active={Boolean(printHtml)}>
+          <div dangerouslySetInnerHTML={{ __html: printHtml }} />
+        </PrintAreaPortal>
+      ) : null}
     </>
   );
 }

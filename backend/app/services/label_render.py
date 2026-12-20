@@ -47,6 +47,17 @@ SAMPLE_LABEL_FIELDS = {
     "unit_name": "pcs",
     "date": "4/13/2023",
     "time": "14:30",
+    "brand": "Acme",
+    "color": "Red",
+    "country": "Uzbekistan",
+    "department": "Food",
+    "description": "Sample product description",
+    "fullname": "Sample product full name",
+    "producer": "Acme Foods LLC",
+    "size": "XL",
+    "unit": "pcs",
+    "vat": "VAT 12%",
+    "vat_value": "12",
     "image_src": _SAMPLE_PRODUCT_IMAGE_SRC,
 }
 
@@ -73,21 +84,7 @@ def currency_label(currency: Any) -> str:
     return ""
 
 
-_TEXT_FIELDS = (
-    "name",
-    "price",
-    "current_price",
-    "old_price",
-    "currency",
-    "barcode",
-    "code",
-    "articul",
-    "sku",
-    "category",
-    "unit_name",
-    "date",
-    "time",
-)
+_IMAGE_FIELDS = frozenset({"barcode_src", "qr_src", "image_src"})
 
 
 def sanitize_label_image_src(value: Any) -> str:
@@ -126,6 +123,17 @@ def label_fields_from_product(
         "unit_name": _text(product.get("unit_name")),
         "date": format_label_date(),
         "time": format_label_time(),
+        "brand": _text(product.get("brand")),
+        "color": _text(product.get("color")),
+        "country": _text(product.get("country")),
+        "department": _text(product.get("department")),
+        "description": _text(product.get("description")),
+        "fullname": _text(product.get("fullname")),
+        "producer": _text(product.get("producer")),
+        "size": _text(product.get("size")),
+        "unit": _text(product.get("unit") or product.get("unit_name")),
+        "vat": _text(product.get("vat")),
+        "vat_value": format_label_price(product.get("vat_value")),
         "image_src": sanitize_label_image_src(product.get("image")),
     }
     if include_barcode_src:
@@ -150,7 +158,12 @@ def label_data_from_product(
         include_barcode_src=include_barcode_src,
         include_qr_src=include_qr_src,
     )
-    return {key: _esc(value) if key in _TEXT_FIELDS else value for key, value in fields.items()}
+    return escape_label_row(fields)
+
+
+def escape_label_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Escape every text field, including custom variables; image data URIs stay as-is."""
+    return {key: value if key in _IMAGE_FIELDS else _esc(value) for key, value in row.items()}
 
 
 def sample_label_fields() -> dict[str, str]:
@@ -163,8 +176,7 @@ def sample_label_fields() -> dict[str, str]:
 
 
 def sample_label_data() -> dict[str, str]:
-    fields = sample_label_fields()
-    return {key: _esc(value) if key in _TEXT_FIELDS else value for key, value in fields.items()}
+    return escape_label_row(sample_label_fields())
 
 
 def render_placeholders(html: str, data: dict[str, Any]) -> str:

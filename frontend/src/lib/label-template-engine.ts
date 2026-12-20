@@ -1,5 +1,6 @@
 import Handlebars from "handlebars";
 import { formatCurrency } from "@/lib/format";
+import { formatWithNumberPattern, parseNumberPattern } from "@/lib/label-number-pattern";
 import { createReceiptLogoImgMarkup } from "@/lib/receipt-template-logos";
 import type { LabelTemplateLogo } from "@/types/label-templates";
 
@@ -115,9 +116,12 @@ function registerHelpers(): void {
   if (helpersRegistered) return;
   helpersRegistered = true;
 
-  Handlebars.registerHelper("formatNumber", (value: unknown) => {
+  Handlebars.registerHelper("formatNumber", (value: unknown, pattern: unknown) => {
     const amount = toFiniteNumber(value);
-    return amount === null ? "" : formatCurrency(amount);
+    if (amount === null) return "";
+    const parsed =
+      typeof pattern === "string" && !isHelperOptions(pattern) ? parseNumberPattern(pattern) : null;
+    return parsed ? formatWithNumberPattern(amount, parsed) : formatCurrency(amount);
   });
 
   Handlebars.registerHelper("numberPart", (value: unknown, start: unknown, end: unknown) => {
