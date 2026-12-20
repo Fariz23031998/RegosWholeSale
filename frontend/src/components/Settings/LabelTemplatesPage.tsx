@@ -39,6 +39,19 @@ type EditorState = {
 
 type PageTab = "printer" | "templates" | "variables" | "samples";
 
+function resolvePrintServiceDownloadUrl(): string {
+  const raw = String(import.meta.env.VITE_PRINT_SERVICE_DOWNLOAD_URL || "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+const PRINT_SERVICE_DOWNLOAD_URL = resolvePrintServiceDownloadUrl();
+
 function matchedServiceNames(station: LabelStation, services: LabelPrintService[]): string[] {
   return services
     .filter((service) =>
@@ -434,6 +447,34 @@ export function LabelTemplatesPage() {
 
       {pageTab === "printer" ? (
       <section className={pageStyles.section}>
+        {PRINT_SERVICE_DOWNLOAD_URL ? (
+          <>
+            <h2 className={pageStyles.sectionTitle}>
+              {t("settings.labelTemplates.downloadTitle", "Windows Print Service")}
+            </h2>
+            <p className={pageStyles.sectionDesc}>
+              {t(
+                "settings.labelTemplates.downloadHint",
+                "Download and install the Print Service on the computer connected to the label printer, then paste the gateway token below into its settings.",
+              )}
+            </p>
+            <div className={styles.toolbar}>
+              <a
+                className={pageStyles.btn}
+                href={PRINT_SERVICE_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  textDecoration: "none",
+                }}
+              >
+                {t("settings.labelTemplates.downloadButton", "Download Print Service")}
+              </a>
+            </div>
+          </>
+        ) : null}
         <div className={styles.serviceSectionHead}>
           <h2 className={pageStyles.sectionTitle}>
             {t("settings.labelTemplates.services", "Print services")}
