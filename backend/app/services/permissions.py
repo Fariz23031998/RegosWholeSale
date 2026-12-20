@@ -15,6 +15,8 @@ PERMISSION_CODES = [
     ("pos.change_currency", "Change selected currency on sell screen"),
     ("pos.apply_discount", "Apply discounts on sales"),
     ("pos.modify_price", "Modify product prices on sales"),
+    ("pos.toggle_zero_quantity", "Toggle showing zero quantity products in catalog"),
+    ("pos.toggle_zero_price", "Toggle showing zero price products in catalog"),
     ("sales.read", "View sales history"),
     ("sales.write", "Create and modify sales"),
     ("sales.postpone", "Postpone sales"),
@@ -84,6 +86,10 @@ SPLIT_OVERRIDE_PERMISSIONS = (
     "pos.change_currency",
 )
 POS_CONTEXT_CHANGE_PERMISSIONS = SPLIT_OVERRIDE_PERMISSIONS
+CATALOG_FILTER_PERMISSIONS = {
+    "zero_quantity": "pos.toggle_zero_quantity",
+    "zero_price": "pos.toggle_zero_price",
+}
 DASHBOARD_READ_PERMISSIONS = ("dashboard.read_own", "dashboard.read_all")
 
 ALL_PERMISSION_CODES = {code for code, _ in PERMISSION_CODES}

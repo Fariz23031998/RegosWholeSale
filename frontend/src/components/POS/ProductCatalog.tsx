@@ -40,23 +40,14 @@ import {
   unitMetaForSelection,
   type SelectedUnitKind,
 } from "@/lib/secondary-units";
-import {
-  isShortNumericCodeSearch,
-  prioritizeCatalogProductsByCode,
-} from "@/lib/catalog-search";
-import {
-  lookupProductForBarcode,
-  type BarcodeLookupFailureReason,
-} from "@/lib/barcode-lookup";
+import { isShortNumericCodeSearch, prioritizeCatalogProductsByCode } from "@/lib/catalog-search";
+import { lookupProductForBarcode, type BarcodeLookupFailureReason } from "@/lib/barcode-lookup";
 import {
   addFeaturedProduct,
   fetchFeaturedProductIds,
   removeFeaturedProduct,
 } from "@/lib/featured-api";
-import {
-  fetchMyRegosDefaults,
-  patchMyRegosDefaults,
-} from "@/lib/settings-api";
+import { fetchMyRegosDefaults, patchMyRegosDefaults } from "@/lib/settings-api";
 import { formatAuthError, useAuth } from "@/store/auth";
 import { useCatalog } from "@/store/catalog";
 import { useCheckoutTabs, getReservedQtyInOtherTabs } from "@/store/checkout-tabs";
@@ -98,10 +89,7 @@ function barcodeLookupErrorMessage(
     case "out_of_stock":
       return t("pos.barcode.outOfStock", "Cannot add more of this product to the cart.");
     case "out_of_scope":
-      return t(
-        "pos.barcode.outOfScope",
-        "This product is outside your assigned categories.",
-      );
+      return t("pos.barcode.outOfScope", "This product is outside your assigned categories.");
     default:
       return t("pos.barcode.productNotFound", "No product found for this barcode.");
   }
@@ -143,12 +131,19 @@ export function ProductCatalog() {
   const { t } = useLanguage();
   const token = useAuth((s) => s.accessToken);
   const user = useAuth((s) => s.user);
-  const { canChangeWarehouse, canChangePriceType, canChangePosContext, can, canAny } =
-    usePermissions();
+  const {
+    canChangeWarehouse,
+    canChangePriceType,
+    canChangePosContext,
+    canToggleZeroQuantity,
+    canToggleZeroPrice,
+    canAny,
+  } = usePermissions();
   const canChangeWarehousePerm = canChangeWarehouse();
   const canChangePriceTypePerm = canChangePriceType();
   const canChangePosContextPerm = canChangePosContext();
-  const canAccessUserSettings = can("users.manage");
+  const canToggleZeroQuantityPerm = canToggleZeroQuantity();
+  const canToggleZeroPricePerm = canToggleZeroPrice();
   const canViewShifts = canAny("shifts.manage", "shifts.manage_own");
   const products = useCatalog((s) => s.products);
   const setProducts = useCatalog((s) => s.setProducts);
@@ -378,8 +373,7 @@ export function ProductCatalog() {
   }, [canChangePriceTypePerm, canChangeWarehousePerm, priceTypeId, warehouseId]);
 
   const getReservedInOtherTabs = useCallback(
-    (productId: string) =>
-      getReservedQtyInOtherTabs(checkoutTabs, activeCheckoutTabId, productId),
+    (productId: string) => getReservedQtyInOtherTabs(checkoutTabs, activeCheckoutTabId, productId),
     [activeCheckoutTabId, checkoutTabs],
   );
 
@@ -409,23 +403,13 @@ export function ProductCatalog() {
         catalogStockOptions,
       );
     },
-    [
-      allowOutOfStock,
-      catalogStockOptions,
-      getReservedInOtherTabs,
-      minAddBaseQtyForProduct,
-    ],
+    [allowOutOfStock, catalogStockOptions, getReservedInOtherTabs, minAddBaseQtyForProduct],
   );
 
-  const firstAddableProduct = (items: Product[]) =>
-    items.find((product) => canAddToCart(product));
+  const firstAddableProduct = (items: Product[]) => items.find((product) => canAddToCart(product));
 
   const addProductWithUnit = useCallback(
-    (
-      product: Product,
-      selectedUnit: SelectedUnitKind,
-      options?: { forceKeypad?: boolean },
-    ) => {
+    (product: Product, selectedUnit: SelectedUnitKind, options?: { forceKeypad?: boolean }) => {
       const meta = unitMetaForSelection(product, selectedUnit);
       const baseAdd = toBaseQty(1, meta.conversionFactor);
       const inCart = getInCartQty(product.id);
@@ -544,7 +528,10 @@ export function ProductCatalog() {
         selectedGroupId ?? "",
         featuredOnly ? "1" : "0",
         featuredOnly ? [...featuredIds].sort((a, b) => a - b).join(",") : "",
-        allowedGroupIdsParam?.slice().sort((a, b) => a - b).join(",") ?? "",
+        allowedGroupIdsParam
+          ?.slice()
+          .sort((a, b) => a - b)
+          .join(",") ?? "",
         includeZeroQuantity ? "1" : "0",
         includeZeroPrice ? "1" : "0",
         searchTransliteration ? "1" : "0",
@@ -601,16 +588,15 @@ export function ProductCatalog() {
 
       try {
         for (let round = 0; round < maxGridFillRounds && loadedCount < PAGE_SIZE; round++) {
-          const res = await loadCatalogProducts(token, catalogFetchParams(cursor), catalogScope, options);
+          const res = await loadCatalogProducts(
+            token,
+            catalogFetchParams(cursor),
+            catalogScope,
+            options,
+          );
           const countBefore = loadedCount;
 
-          loadedCount = applyCatalogPage(
-            res,
-            pageMode,
-            loadedCount,
-            setProducts,
-            appendProducts,
-          );
+          loadedCount = applyCatalogPage(res, pageMode, loadedCount, setProducts, appendProducts);
           pageMode = "append";
 
           applyCatalogResponse(res, loadedCount);
@@ -648,7 +634,15 @@ export function ProductCatalog() {
         isEnsuringGridRef.current = false;
       }
     },
-    [appendProducts, applyCatalogResponse, catalogFetchParams, catalogScope, isGlobalSearch, setProducts, token],
+    [
+      appendProducts,
+      applyCatalogResponse,
+      catalogFetchParams,
+      catalogScope,
+      isGlobalSearch,
+      setProducts,
+      token,
+    ],
   );
 
   const prevCatalogContextRef = useRef({ warehouseId, priceTypeId });
@@ -769,13 +763,7 @@ export function ProductCatalog() {
       if (lastRequestedOffsetRef.current === requestOffset) return;
       if (
         isGlobalSearch &&
-        !catalogCanLoadMore(
-          requestOffset,
-          total,
-          products.length,
-          true,
-          lastPageProductCount,
-        )
+        !catalogCanLoadMore(requestOffset, total, products.length, true, lastPageProductCount)
       ) {
         return;
       }
@@ -825,14 +813,11 @@ export function ProductCatalog() {
     ],
   );
 
-
-
   const fillViewportIfNeeded = useCallback(() => {
     if (isCatalogReloadingRef.current || loading || loadingMore) return;
 
     const el = gridRef.current;
-    const needsMoreProducts =
-      !isGlobalSearch && products.length < PAGE_SIZE && nextOffset > 0;
+    const needsMoreProducts = !isGlobalSearch && products.length < PAGE_SIZE && nextOffset > 0;
 
     if (
       !isLoadingMoreRef.current &&
@@ -969,9 +954,7 @@ export function ProductCatalog() {
     let firstProduct: Product | undefined;
 
     if (search === term && !loading) {
-      firstProduct = firstAddableProduct(
-        prioritizeCatalogProductsByCode(products, term),
-      );
+      firstProduct = firstAddableProduct(prioritizeCatalogProductsByCode(products, term));
     } else {
       try {
         const res = await loadCatalogProducts(
@@ -986,9 +969,7 @@ export function ProductCatalog() {
           },
           catalogScope,
         );
-        firstProduct = firstAddableProduct(
-          prioritizeCatalogProductsByCode(res.products, term),
-        );
+        firstProduct = firstAddableProduct(prioritizeCatalogProductsByCode(res.products, term));
       } catch (err) {
         setError(formatAuthError(err));
         return;
@@ -1043,10 +1024,7 @@ export function ProductCatalog() {
       }
 
       startTransition(() => {
-        const selectedUnit = resolveDefaultSelectedUnit(
-          secondaryUnitMode,
-          result.product,
-        );
+        const selectedUnit = resolveDefaultSelectedUnit(secondaryUnitMode, result.product);
         if (result.qty === 1) {
           add(result.product, { selectedUnit });
         } else {
@@ -1076,10 +1054,7 @@ export function ProductCatalog() {
         }
 
         startTransition(() => {
-          const selectedUnit = resolveDefaultSelectedUnit(
-            secondaryUnitMode,
-            result.product,
-          );
+          const selectedUnit = resolveDefaultSelectedUnit(secondaryUnitMode, result.product);
           if (result.qty === 1) {
             add(result.product, { selectedUnit });
           } else {
@@ -1113,8 +1088,7 @@ export function ProductCatalog() {
   const toggleCatalogFilter = async (field: "zero_quantity" | "zero_price") => {
     if (!token || savingCatalogFilter) return;
 
-    const nextZeroQuantity =
-      field === "zero_quantity" ? !includeZeroQuantity : includeZeroQuantity;
+    const nextZeroQuantity = field === "zero_quantity" ? !includeZeroQuantity : includeZeroQuantity;
     const nextZeroPrice = field === "zero_price" ? !includeZeroPrice : includeZeroPrice;
     const previousZeroQuantity = includeZeroQuantity;
     const previousZeroPrice = includeZeroPrice;
@@ -1131,10 +1105,9 @@ export function ProductCatalog() {
     try {
       const res = await patchMyRegosDefaults(
         token,
-        {
-          zero_quantity: nextZeroQuantity,
-          zero_price: nextZeroPrice,
-        },
+        field === "zero_quantity"
+          ? { zero_quantity: nextZeroQuantity }
+          : { zero_price: nextZeroPrice },
         cacheScope,
       );
       setIncludeZeroQuantity(Boolean(res.defaults.zero_quantity));
@@ -1193,49 +1166,43 @@ export function ProductCatalog() {
             </button>
           </div>
           <div className={styles.catalogToolbarActions}>
-            {canAccessUserSettings ? (
-              <>
-                <button
-                  type="button"
-                  className={clsx(
-                    styles.catalogFilterBtn,
-                    includeZeroQuantity && styles.catalogFilterBtnActive,
-                  )}
-                  aria-label={t(
-                    "settings.defaults.zeroQuantity",
-                    "Include zero quantity products",
-                  )}
-                  aria-pressed={includeZeroQuantity}
-                  title={t(
-                    "settings.defaults.zeroQuantity",
-                    "Include zero quantity products",
-                  )}
-                  disabled={savingCatalogFilter}
-                  onClick={() => void toggleCatalogFilter("zero_quantity")}
-                >
-                  <PackageX size={16} />
-                  <span className={styles.catalogFilterBtnLabel}>
-                    {t("pos.includeZeroQuantityShort", "Zero qty")}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={clsx(
-                    styles.catalogFilterBtn,
-                    includeZeroPrice && styles.catalogFilterBtnActive,
-                  )}
-                  aria-label={t("settings.defaults.zeroPrice", "Include zero price products")}
-                  aria-pressed={includeZeroPrice}
-                  title={t("settings.defaults.zeroPrice", "Include zero price products")}
-                  disabled={savingCatalogFilter}
-                  onClick={() => void toggleCatalogFilter("zero_price")}
-                >
-                  <CircleDollarSign size={16} />
-                  <span className={styles.catalogFilterBtnLabel}>
-                    {t("pos.includeZeroPriceShort", "Zero price")}
-                  </span>
-                </button>
-              </>
+            {canToggleZeroQuantityPerm ? (
+              <button
+                type="button"
+                className={clsx(
+                  styles.catalogFilterBtn,
+                  includeZeroQuantity && styles.catalogFilterBtnActive,
+                )}
+                aria-label={t("settings.defaults.zeroQuantity", "Include zero quantity products")}
+                aria-pressed={includeZeroQuantity}
+                title={t("settings.defaults.zeroQuantity", "Include zero quantity products")}
+                disabled={savingCatalogFilter}
+                onClick={() => void toggleCatalogFilter("zero_quantity")}
+              >
+                <PackageX size={16} />
+                <span className={styles.catalogFilterBtnLabel}>
+                  {t("pos.includeZeroQuantityShort", "Zero qty")}
+                </span>
+              </button>
+            ) : null}
+            {canToggleZeroPricePerm ? (
+              <button
+                type="button"
+                className={clsx(
+                  styles.catalogFilterBtn,
+                  includeZeroPrice && styles.catalogFilterBtnActive,
+                )}
+                aria-label={t("settings.defaults.zeroPrice", "Include zero price products")}
+                aria-pressed={includeZeroPrice}
+                title={t("settings.defaults.zeroPrice", "Include zero price products")}
+                disabled={savingCatalogFilter}
+                onClick={() => void toggleCatalogFilter("zero_price")}
+              >
+                <CircleDollarSign size={16} />
+                <span className={styles.catalogFilterBtnLabel}>
+                  {t("pos.includeZeroPriceShort", "Zero price")}
+                </span>
+              </button>
             ) : null}
             <div className={styles.sortMenuWrap}>
               <button
@@ -1279,7 +1246,9 @@ export function ProductCatalog() {
               onClick={() => setHideCardImages(!hideCardImages)}
             >
               <ImageOff size={16} />
-              <span className={styles.catalogFilterBtnLabel}>{t("pos.hideImages", "Hide images")}</span>
+              <span className={styles.catalogFilterBtnLabel}>
+                {t("pos.hideImages", "Hide images")}
+              </span>
             </button>
             <button
               type="button"
@@ -1327,11 +1296,7 @@ export function ProductCatalog() {
         />
       </div>
 
-      <div
-        ref={gridRef}
-        onScroll={handleGridScroll}
-        className={styles.gridScroll}
-      >
+      <div ref={gridRef} onScroll={handleGridScroll} className={styles.gridScroll}>
         {error ? (
           <div className={styles.statusBox}>
             <div>{error}</div>
@@ -1396,18 +1361,21 @@ export function ProductCatalog() {
             ) : null}
 
             {loadingMore ? (
-              <div className={styles.loadingMore}>{t("pos.loadingMore", "Loading more products...")}</div>
+              <div className={styles.loadingMore}>
+                {t("pos.loadingMore", "Loading more products...")}
+              </div>
             ) : null}
 
             {canLoadMore && !loadingMore ? (
               <div className={styles.loadMoreWrap}>
                 <p className={styles.loadMoreHint}>
                   {total > products.length
-                    ? t("pos.showingCount", "Showing {{n}} · more available", { n: products.length })
-                    : t("pos.showingCount", "Showing {{n}} · more available", { n: products.length }).replace(
-                        " · more available",
-                        "",
-                      )}
+                    ? t("pos.showingCount", "Showing {{n}} · more available", {
+                        n: products.length,
+                      })
+                    : t("pos.showingCount", "Showing {{n}} · more available", {
+                        n: products.length,
+                      }).replace(" · more available", "")}
                 </p>
               </div>
             ) : null}

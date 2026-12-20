@@ -48,7 +48,8 @@ from app.services import user_label_print as user_label_print_service
 from app.services import receipt_templates as receipt_templates_service
 from app.services import regos_defaults as regos_defaults_service
 from app.services import settings as settings_service
-from app.services.permissions import get_user_with_permissions
+from app.core.exceptions import forbidden
+from app.services.permissions import CATALOG_FILTER_PERMISSIONS, get_user_with_permissions
 from app.services.print_gateway import gateway
 from app.services.settings_change import notify_settings_updated
 
@@ -145,6 +146,10 @@ async def patch_my_regos_defaults(
     current: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> RegosDefaultsResponse:
+    patch = body.model_dump(exclude_unset=True)
+    for field, code in CATALOG_FILTER_PERMISSIONS.items():
+        if field in patch and not current.has(code):
+            raise forbidden(f"Missing permission: {code}", "FORBIDDEN")
     user = await get_user_with_permissions(session, current.id)
     if not user:
         from app.core.exceptions import not_found
@@ -153,7 +158,7 @@ async def patch_my_regos_defaults(
     defaults = await regos_defaults_service.patch_user_regos_defaults(
         session,
         user,
-        body.model_dump(exclude_unset=True),
+        patch,
     )
     await notify_settings_updated(session, 
         current.company_id,

@@ -22,6 +22,8 @@ export function usePermissions() {
         permissions.includes("pos.change_currency"),
       canApplyDiscount: () => permissions.includes("pos.apply_discount"),
       canModifyPrice: () => permissions.includes("pos.modify_price"),
+      canToggleZeroQuantity: () => permissions.includes("pos.toggle_zero_quantity"),
+      canToggleZeroPrice: () => permissions.includes("pos.toggle_zero_price"),
       canPostponeSale: () => permissions.includes("sales.postpone"),
       canContinueSale: () => permissions.includes("sales.continue"),
       canPrintDocuments: () => permissions.includes("documents.print"),

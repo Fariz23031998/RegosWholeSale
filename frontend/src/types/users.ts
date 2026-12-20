@@ -63,6 +63,8 @@ const ALL_PERMISSION_CODES = [
   "pos.change_currency",
   "pos.apply_discount",
   "pos.modify_price",
+  "pos.toggle_zero_quantity",
+  "pos.toggle_zero_price",
   "sales.read",
   "sales.write",
   "sales.postpone",
@@ -192,6 +194,8 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       "pos.change_price_type",
       "pos.change_partner",
       "pos.change_currency",
+      "pos.toggle_zero_quantity",
+      "pos.toggle_zero_price",
     ],
   },
   {
@@ -314,7 +318,9 @@ export function getDayLabels(t: TranslateFn): string[] {
   return DAY_LABEL_KEYS.map((key, index) => t(key, DAY_LABELS[index]));
 }
 
-export function explicitPermissionRules(user: Pick<UserDetail, "permission_rules">): PermissionRule[] {
+export function explicitPermissionRules(
+  user: Pick<UserDetail, "permission_rules">,
+): PermissionRule[] {
   return user.permission_rules ?? [];
 }
 
