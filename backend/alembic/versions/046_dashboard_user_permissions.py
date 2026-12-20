@@ -30,12 +30,15 @@ def upgrade() -> None:
         sa.column("code", sa.String),
         sa.column("description", sa.String),
     )
+    permission_effect = sa.Enum(
+        "allow", "deny", name="permissioneffect", create_type=False
+    )
     user_permissions = sa.table(
         "user_permissions",
         sa.column("id", sa.Integer),
         sa.column("user_id", sa.Integer),
         sa.column("permission_id", sa.Integer),
-        sa.column("effect", sa.String),
+        sa.column("effect", permission_effect),
     )
 
     existing_codes = {
