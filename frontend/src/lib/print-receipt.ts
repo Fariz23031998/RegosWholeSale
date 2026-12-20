@@ -4,6 +4,7 @@ import type { DocumentPrintContext } from "@/lib/receipt-print-context";
 import { applyTemplateLineSort } from "@/lib/receipt-line-sort";
 import { renderReceiptHtmlTemplate } from "@/lib/receipt-template-engine";
 import type {
+  DocumentPrintResponse,
   DocumentStation,
   ReceiptFormat,
   ReceiptTemplate,
@@ -121,7 +122,7 @@ export async function printReceiptWithService(options: {
   printerOverride: string;
   stations: DocumentStation[];
   copies?: number;
-}): Promise<void> {
+}): Promise<DocumentPrintResponse> {
   const matched = stationsForReceiptPrinter(options.stations, options.printerName).length > 0;
   const receiptNames = receiptPrinterNames(options.stations);
   if (!matched && receiptNames.length > 1 && !options.printerOverride) {
@@ -135,7 +136,7 @@ export async function printReceiptWithService(options: {
     context: options.context,
     printRoot: options.printRoot,
   });
-  await printDocument(options.token, {
+  return printDocument(options.token, {
     template_id: options.template.id,
     html,
     copies: options.copies ?? 1,

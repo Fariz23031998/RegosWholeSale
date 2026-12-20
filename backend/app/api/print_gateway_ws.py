@@ -83,7 +83,19 @@ async def print_gateway_ws(websocket: WebSocket) -> None:
             elif kind == "result":
                 job_id = incoming.get("jobId")
                 if isinstance(job_id, str) and job_id:
-                    await gateway.acknowledge(company_id, job_id)
+                    ok = incoming.get("ok") is True
+                    error = incoming.get("error")
+                    error_text = error if isinstance(error, str) else None
+                    status = await gateway.record_result(company_id, job_id, ok, error_text)
+                    if not ok:
+                        logger.warning(
+                            "Print job %s failed on station %s (company %s, status %s): %s",
+                            job_id,
+                            station.station_id,
+                            company_id,
+                            status,
+                            error_text,
+                        )
             elif kind == "ping":
                 await _send_json(websocket, {"type": "pong"})
     except (WebSocketDisconnect, TimeoutError, asyncio.TimeoutError):

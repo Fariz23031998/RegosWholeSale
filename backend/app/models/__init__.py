@@ -26,6 +26,7 @@ from app.models.out_of_stock_product import OutOfStockProduct
 from app.models.unit_conversion import ItemUnitConversion
 from app.models.verification_code import VerificationCode
 from app.models.receipt_share import ReceiptShare
+from app.models.print_job import PrintJob
 from app.models.shift import (
     Shift,
     ShiftCurrencyAmount,
@@ -66,4 +67,5 @@ __all__ = [
     "TelegramBot",
     "TelegramUser",
     "ReceiptShare",
+    "PrintJob",
 ]

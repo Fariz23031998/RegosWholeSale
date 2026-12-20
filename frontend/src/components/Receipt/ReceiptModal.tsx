@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Printer } from "lucide-react";
+import { toast } from "sonner";
 import { Modal } from "@/components/posui/Modal";
 import { Button } from "@/components/posui/Button";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -194,7 +195,7 @@ export function ReceiptModal({
     setBusy("service");
     setPrintError("");
     try {
-      await printReceiptWithService({
+      const result = await printReceiptWithService({
         token,
         template: selectedTemplate,
         context: printContext,
@@ -204,6 +205,9 @@ export function ReceiptModal({
         printerOverride,
         stations,
       });
+      if (result.pending > 0) {
+        toast.info(t("print.queued", "Queued: will print when the Print Service connects."));
+      }
     } catch (err: unknown) {
       if (err instanceof ChooseReceiptPrinterError) {
         setPrintError(

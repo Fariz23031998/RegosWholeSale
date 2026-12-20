@@ -2,7 +2,7 @@ import { ApiError } from "@/lib/api";
 import { renderLabelSheets } from "@/lib/label-template-engine";
 import { printerNamesMatch } from "@/lib/label-templates-api";
 import { fetchLabelRows, printProductLabels } from "@/lib/labels-api";
-import type { LabelStation } from "@/types/label-templates";
+import type { LabelPrintResponse, LabelStation } from "@/types/label-templates";
 
 export class ChooseLabelPrinterError extends Error {
   constructor() {
@@ -106,7 +106,7 @@ export async function printLabelsWithService(
     printerOverride: string;
     stations: LabelStation[];
   },
-): Promise<void> {
+): Promise<LabelPrintResponse> {
   const productIds = uniqueLabelProductIds(target.productIds);
   const labelNames = labelPrinterNames(target.stations);
   const matchingStations = stationsForPrinter(target.stations, target.printerName);
@@ -120,7 +120,7 @@ export async function printLabelsWithService(
       ? Object.fromEntries(productIds.map((id) => [id, copiesForProduct(target, id)]))
       : undefined;
   try {
-    await printProductLabels(token, {
+    return await printProductLabels(token, {
       ...labelJobBody({ ...target, productIds }),
       copies_by_product_id: copiesByProductId,
       station_id: stationIsValid ? target.stationId : null,

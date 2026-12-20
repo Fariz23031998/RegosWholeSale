@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/posui/Button";
 import { Modal } from "@/components/posui/Modal";
 import { PrintAreaPortal } from "@/components/Receipt/PrintAreaPortal";
@@ -138,13 +139,16 @@ export function LabelPrintDialog({
     setBusy("service");
     setError("");
     try {
-      await printLabelsWithService(token, {
+      const result = await printLabelsWithService(token, {
         ...target,
         printerName: selectedPrinterName,
         stationId,
         printerOverride,
         stations,
       });
+      if (result.pending > 0) {
+        toast.info(t("print.queued", "Queued: will print when the Print Service connects."));
+      }
       onClose();
     } catch (err: unknown) {
       if (err instanceof ChooseLabelPrinterError) {

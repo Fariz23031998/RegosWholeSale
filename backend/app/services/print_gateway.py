@@ -2,10 +2,28 @@ import asyncio
 import json
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import database as database_module
+from app.models.print_job import (
+    PRINT_JOB_DEAD,
+    PRINT_JOB_FAILED,
+    PRINT_JOB_PENDING,
+    PRINT_JOB_SENT,
+    PrintJob,
+)
 
 PRINTER_KIND_LABEL = "label"
 PRINTER_KIND_RECEIPT = "receipt"
+MAX_ATTEMPTS = 3
+JOB_TTL = timedelta(hours=24)
+PRUNE_AFTER = timedelta(days=7)
+MAX_ERROR_LENGTH = 2000
+DELIVERABLE_STATUSES = (PRINT_JOB_PENDING, PRINT_JOB_SENT, PRINT_JOB_FAILED)
 
 
 def _names_match(left: str | None, right: str | None) -> bool:
@@ -37,23 +55,12 @@ class StationConn:
 
 
 @dataclass
-class PendingJob:
-    id: str
-    company_id: int
-    printer_name: str
-    station_id: str | None
-    payload: dict[str, Any]
-
-
-@dataclass
 class PrintGateway:
     stations: dict[str, StationConn] = field(default_factory=dict)
-    jobs: dict[str, PendingJob] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def reset(self) -> None:
         self.stations.clear()
-        self.jobs.clear()
 
     async def register(self, station: StationConn) -> None:
         async with self.lock:
@@ -77,23 +84,44 @@ class PrintGateway:
     async def pending_payloads(
         self, company_id: int, station_id: str, printers: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
+        """Claim deliverable jobs for a (re)connecting station and return their payloads."""
         async with self.lock:
-            payloads: list[dict[str, Any]] = []
-            for job in self.jobs.values():
-                if job.company_id != company_id:
-                    continue
+            stations = self._company_stations(company_id, None)
+        online_ids = {station.station_id for station in stations}
+        now = _utcnow()
+        payloads: list[dict[str, Any]] = []
+        async with database_module.async_session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(PrintJob)
+                    .where(
+                        PrintJob.company_id == company_id,
+                        PrintJob.status.in_(DELIVERABLE_STATUSES),
+                        PrintJob.attempts < MAX_ATTEMPTS,
+                        PrintJob.expires_at > now,
+                    )
+                    .order_by(PrintJob.created_at, PrintJob.id)
+                )
+            ).all()
+            for job in rows:
                 if job.station_id and job.station_id != station_id:
                     continue
+                assigned = job.assigned_station_id
+                if assigned and assigned != station_id and assigned in online_ids:
+                    continue
                 kind = job_printer_kind(job.payload)
-                scoped = self._company_stations(company_id, job.station_id)
+                scoped = [s for s in stations if not job.station_id or s.station_id == job.station_id]
                 resolved = _resolve_printer_name(scoped, job.printer_name, kind)
                 if resolved is None or not _has_printer(printers, resolved, kind):
                     continue
                 if not _names_match(job.printer_name, resolved):
                     job.printer_name = resolved
                     job.payload = {**job.payload, "printerName": resolved}
+                job.status = PRINT_JOB_SENT
+                job.assigned_station_id = station_id
                 payloads.append(job.payload)
-            return payloads
+            await session.commit()
+        return payloads
 
     async def resolve_label_printer(
         self, company_id: int, printer_name: str, station_id: str | None
@@ -126,41 +154,78 @@ class PrintGateway:
 
     async def enqueue(
         self,
+        session: AsyncSession,
         *,
         company_id: int,
         printer_name: str,
         station_id: str | None,
         jobs: list[dict[str, Any]],
     ) -> tuple[list[str], int]:
+        now = _utcnow()
+        await session.execute(delete(PrintJob).where(PrintJob.expires_at < now - PRUNE_AFTER))
         async with self.lock:
-            stored: list[PendingJob] = []
-            for payload in jobs:
-                job = PendingJob(
+            stations = self._company_stations(company_id, station_id)
+        planned: list[tuple[dict[str, Any], list[StationConn]]] = []
+        for payload in jobs:
+            kind = job_printer_kind(payload)
+            candidates = sorted(
+                (s for s in stations if _has_printer(s.printers, printer_name, kind)),
+                key=lambda s: s.station_id,
+            )
+            session.add(
+                PrintJob(
                     id=str(payload["id"]),
                     company_id=company_id,
-                    printer_name=printer_name,
                     station_id=station_id,
+                    assigned_station_id=candidates[0].station_id if candidates else None,
+                    printer_name=printer_name,
+                    kind=kind,
                     payload=payload,
+                    status=PRINT_JOB_SENT if candidates else PRINT_JOB_PENDING,
+                    attempts=0,
+                    expires_at=now + JOB_TTL,
                 )
-                self.jobs[job.id] = job
-                stored.append(job)
-            targets = [
-                station
-                for station in self.stations.values()
-                if station.company_id == company_id
-                and (station_id is None or station.station_id == station_id)
-            ]
-        delivered = 0
-        for job in stored:
-            if await self._send_job(job, targets):
-                delivered += 1
-        return [job.id for job in stored], delivered
+            )
+            planned.append((payload, candidates))
+        # Rows must be committed before sending: the station's result arrives on another session.
+        await session.commit()
 
-    async def acknowledge(self, company_id: int, job_id: str) -> None:
-        async with self.lock:
-            job = self.jobs.get(job_id)
-            if job is not None and job.company_id == company_id:
-                self.jobs.pop(job_id, None)
+        delivered = 0
+        for payload, candidates in planned:
+            target = await _send_to_first(payload, candidates)
+            if target is not None:
+                delivered += 1
+            if candidates and target is not candidates[0]:
+                await session.execute(
+                    update(PrintJob)
+                    .where(PrintJob.id == str(payload["id"]), PrintJob.status == PRINT_JOB_SENT)
+                    .values(
+                        assigned_station_id=target.station_id if target else None,
+                        status=PRINT_JOB_SENT if target else PRINT_JOB_PENDING,
+                    )
+                )
+        await session.commit()
+        return [str(payload["id"]) for payload, _ in planned], delivered
+
+    async def record_result(
+        self, company_id: int, job_id: str, ok: bool, error: str | None
+    ) -> str | None:
+        """Apply a station result. Returns the job's new status, or None if unknown."""
+        async with database_module.async_session_factory() as session:
+            job = await session.get(PrintJob, job_id)
+            if job is None or job.company_id != company_id:
+                return None
+            if ok:
+                await session.delete(job)
+                status = "done"
+            else:
+                job.attempts += 1
+                job.last_error = (error or "unknown error")[:MAX_ERROR_LENGTH]
+                job.assigned_station_id = None
+                job.status = PRINT_JOB_DEAD if job.attempts >= MAX_ATTEMPTS else PRINT_JOB_FAILED
+                status = job.status
+            await session.commit()
+            return status
 
     async def broadcast_templates(self, company_id: int, templates: list[dict[str, Any]]) -> None:
         message = json.dumps({"type": "templates", "templates": templates})
@@ -192,16 +257,6 @@ class PrintGateway:
             )
         rows.sort(key=lambda item: (item["station_name"] or "", item["station_id"]))
         return rows
-
-    async def _send_job(self, job: PendingJob, stations: list[StationConn]) -> bool:
-        message = json.dumps({"type": "print", "job": job.payload})
-        sent = False
-        for station in stations:
-            if not _station_matches(station, job):
-                continue
-            if await _safe_send(station.websocket, message):
-                sent = True
-        return sent
 
     @staticmethod
     def _key(company_id: int, station_id: str) -> str:
@@ -254,12 +309,18 @@ def normalize_protocol_printers(raw: Any) -> list[dict[str, Any]]:
     return printers
 
 
-def _station_matches(station: StationConn, job: PendingJob) -> bool:
-    if station.company_id != job.company_id:
-        return False
-    if job.station_id and station.station_id != job.station_id:
-        return False
-    return _has_printer(station.printers, job.printer_name, job_printer_kind(job.payload))
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def _send_to_first(
+    payload: dict[str, Any], candidates: list[StationConn]
+) -> StationConn | None:
+    message = json.dumps({"type": "print", "job": payload})
+    for station in candidates:
+        if await _safe_send(station.websocket, message):
+            return station
+    return None
 
 
 def _enabled_printer_names(printers: list[dict[str, Any]], kind: str) -> list[str]:

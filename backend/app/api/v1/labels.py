@@ -178,17 +178,12 @@ async def print_product_labels(
             "NO_LABEL_QUANTITY",
         )
     job_ids, delivered = await gateway.enqueue(
+        session,
         company_id=current.company_id,
         printer_name=printer_name,
         station_id=body.station_id,
         jobs=jobs,
     )
-    if delivered == 0:
-        await session.commit()
-        raise conflict(
-            "No label printer is connected. Jobs stay queued until the Print Service connects.",
-            "NO_LABEL_STATION",
-        )
     return LabelPrintResponse(
         job_ids=job_ids,
         delivered=delivered,

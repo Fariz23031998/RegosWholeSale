@@ -99,8 +99,18 @@ describe("printLabelsWithService", () => {
     );
   });
 
+  it("returns the queued count when no station is online", async () => {
+    vi.mocked(printProductLabels).mockResolvedValue({ job_ids: ["a"], delivered: 0, pending: 1 });
+
+    await expect(printLabelsWithService("token", baseTarget)).resolves.toEqual({
+      job_ids: ["a"],
+      delivered: 0,
+      pending: 1,
+    });
+  });
+
   it("rethrows other API errors unchanged", async () => {
-    const error = new ApiError(409, "No label printer", "NO_LABEL_STATION");
+    const error = new ApiError(409, "Label printer not connected", "LABEL_PRINTER_MISMATCH");
     vi.mocked(printProductLabels).mockRejectedValue(error);
 
     await expect(printLabelsWithService("token", baseTarget)).rejects.toBe(error);

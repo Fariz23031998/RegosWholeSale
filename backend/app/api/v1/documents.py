@@ -89,17 +89,12 @@ async def print_document(
         kind=PRINTER_KIND_RECEIPT,
     )
     job_ids, delivered = await gateway.enqueue(
+        session,
         company_id=current.company_id,
         printer_name=printer_name,
         station_id=body.station_id,
         jobs=[job],
     )
-    if delivered == 0:
-        await session.commit()
-        raise conflict(
-            "No receipt printer is connected. Jobs stay queued until the Print Service connects.",
-            "NO_RECEIPT_STATION",
-        )
     return DocumentPrintResponse(
         job_ids=job_ids,
         delivered=delivered,

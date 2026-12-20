@@ -424,7 +424,9 @@ async def test_document_print_and_stations(client: AsyncClient) -> None:
             "copies": 1,
         },
     )
-    assert missing.status_code == 409
+    assert missing.status_code == 200
+    assert missing.json()["delivered"] == 0
+    assert missing.json()["pending"] == 1
 
     socket = FakeSocket()
     await gateway.register(

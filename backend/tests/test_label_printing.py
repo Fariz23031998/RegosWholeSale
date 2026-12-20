@@ -22,7 +22,8 @@ from app.services.label_templates import (
     protocol_templates,
 )
 from app.services.regos_prices.fetch_item_price_log.fetch_item_price_log import select_recent_prices
-from app.services.print_gateway import StationConn, build_print_job, gateway
+from app.models.print_job import PRINT_JOB_DEAD, PRINT_JOB_FAILED, PRINT_JOB_SENT, PrintJob
+from app.services.print_gateway import MAX_ATTEMPTS, StationConn, build_print_job, gateway
 from app.services.user_label_print import _effective_settings
 from helpers import register_owner
 
@@ -40,6 +41,35 @@ def reset_gateway():
     gateway.reset()
     yield
     gateway.reset()
+
+
+@pytest.fixture
+def gateway_db(session_factory, monkeypatch):
+    import app.database as database_module
+
+    monkeypatch.setattr(database_module, "async_session_factory", session_factory)
+    return session_factory
+
+
+async def _enqueue(session_factory, **kwargs):
+    async with session_factory() as session:
+        return await gateway.enqueue(session, **kwargs)
+
+
+async def _job_row(session_factory, job_id: str) -> PrintJob | None:
+    async with session_factory() as session:
+        return await session.get(PrintJob, job_id)
+
+
+def _station(company_id: int, station_id: str, printers: list[dict], socket=None) -> StationConn:
+    return StationConn(
+        company_id=company_id,
+        station_id=station_id,
+        station_name=station_id,
+        location_id=None,
+        printers=printers,
+        websocket=socket or FakeSocket(),
+    )
 
 
 def test_label_html_rejects_script() -> None:
@@ -422,9 +452,10 @@ def test_select_recent_prices_skips_duplicate_current_value() -> None:
 
 
 @pytest.mark.asyncio
-async def test_gateway_queues_when_no_station_matches() -> None:
+async def test_gateway_queues_when_no_station_matches(gateway_db) -> None:
     job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={"name": "A"})
-    job_ids, delivered = await gateway.enqueue(
+    job_ids, delivered = await _enqueue(
+        gateway_db,
         company_id=1,
         printer_name="Labels",
         station_id=None,
@@ -432,7 +463,7 @@ async def test_gateway_queues_when_no_station_matches() -> None:
     )
     assert delivered == 0
     assert job_ids == [job["id"]]
-    assert job["id"] in gateway.jobs
+    assert await _job_row(gateway_db, job["id"]) is not None
 
     receipt_only = FakeSocket()
     await gateway.register(
@@ -445,7 +476,8 @@ async def test_gateway_queues_when_no_station_matches() -> None:
             websocket=receipt_only,
         )
     )
-    _, still_offline = await gateway.enqueue(
+    _, still_offline = await _enqueue(
+        gateway_db,
         company_id=1,
         printer_name="Labels",
         station_id=None,
@@ -456,7 +488,7 @@ async def test_gateway_queues_when_no_station_matches() -> None:
 
 
 @pytest.mark.asyncio
-async def test_gateway_sends_to_matching_receipt_printer() -> None:
+async def test_gateway_sends_to_matching_receipt_printer(gateway_db) -> None:
     socket = FakeSocket()
     await gateway.register(
         StationConn(
@@ -476,7 +508,8 @@ async def test_gateway_sends_to_matching_receipt_printer() -> None:
         html="<html><body>receipt</body></html>",
         kind="receipt",
     )
-    job_ids, delivered = await gateway.enqueue(
+    job_ids, delivered = await _enqueue(
+        gateway_db,
         company_id=3,
         printer_name="Receipts",
         station_id=None,
@@ -498,7 +531,8 @@ async def test_gateway_sends_to_matching_receipt_printer() -> None:
             websocket=label_only,
         )
     )
-    _, delivered_again = await gateway.enqueue(
+    _, delivered_again = await _enqueue(
+        gateway_db,
         company_id=3,
         printer_name="Receipts",
         station_id=None,
@@ -518,7 +552,7 @@ async def test_gateway_sends_to_matching_receipt_printer() -> None:
 
 
 @pytest.mark.asyncio
-async def test_gateway_sends_to_matching_label_printer() -> None:
+async def test_gateway_sends_to_matching_label_printer(gateway_db) -> None:
     socket = FakeSocket()
     await gateway.register(
         StationConn(
@@ -536,7 +570,8 @@ async def test_gateway_sends_to_matching_label_printer() -> None:
         copies=2,
         data={"name": "Tea"},
     )
-    job_ids, delivered = await gateway.enqueue(
+    job_ids, delivered = await _enqueue(
+        gateway_db,
         company_id=7,
         printer_name="warehouse labels",
         station_id="warehouse",
@@ -560,7 +595,8 @@ async def test_gateway_sends_to_matching_label_printer() -> None:
         )
     )
     targeted = build_print_job(template_id="tpl", printer_name="Warehouse labels", copies=1, data={})
-    _, delivered_one = await gateway.enqueue(
+    _, delivered_one = await _enqueue(
+        gateway_db,
         company_id=7,
         printer_name="Warehouse labels",
         station_id="shop",
@@ -572,9 +608,10 @@ async def test_gateway_sends_to_matching_label_printer() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_job_retargets_only_connected_label_printer() -> None:
+async def test_pending_job_retargets_only_connected_label_printer(gateway_db) -> None:
     job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={"name": "A"})
-    _, delivered = await gateway.enqueue(
+    _, delivered = await _enqueue(
+        gateway_db,
         company_id=1,
         printer_name="Labels",
         station_id=None,
@@ -595,10 +632,94 @@ async def test_pending_job_retargets_only_connected_label_printer() -> None:
     )
     pending = await gateway.pending_payloads(1, "pc-1", printers)
     assert pending[0]["printerName"] == "Xprinter"
-    assert gateway.jobs[job["id"]].printer_name == "Xprinter"
+    row = await _job_row(gateway_db, job["id"])
+    assert row.printer_name == "Xprinter"
+    assert row.status == PRINT_JOB_SENT
+    assert row.assigned_station_id == "pc-1"
 
     receipt = [{"name": "Labels", "kind": "receipt", "enabled": True}]
     assert await gateway.pending_payloads(1, "desk", receipt) == []
+
+
+@pytest.mark.asyncio
+async def test_failed_result_keeps_job_and_resends_on_hello(gateway_db) -> None:
+    printers = [{"name": "Labels", "kind": "label", "enabled": True}]
+    socket = FakeSocket()
+    await gateway.register(_station(1, "pc-1", printers, socket))
+    job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={})
+    _, delivered = await _enqueue(
+        gateway_db, company_id=1, printer_name="Labels", station_id=None, jobs=[job]
+    )
+    assert delivered == 1
+
+    status = await gateway.record_result(1, job["id"], False, "QRCoder missing")
+    assert status == PRINT_JOB_FAILED
+    row = await _job_row(gateway_db, job["id"])
+    assert row.attempts == 1
+    assert row.last_error == "QRCoder missing"
+    assert row.assigned_station_id is None
+
+    replay = await gateway.pending_payloads(1, "pc-1", printers)
+    assert [payload["id"] for payload in replay] == [job["id"]]
+
+
+@pytest.mark.asyncio
+async def test_job_is_dead_after_max_failures(gateway_db) -> None:
+    printers = [{"name": "Labels", "kind": "label", "enabled": True}]
+    await gateway.register(_station(1, "pc-1", printers))
+    job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={})
+    await _enqueue(gateway_db, company_id=1, printer_name="Labels", station_id=None, jobs=[job])
+
+    statuses = [await gateway.record_result(1, job["id"], False, "boom") for _ in range(MAX_ATTEMPTS)]
+    assert statuses[-1] == PRINT_JOB_DEAD
+    assert await gateway.pending_payloads(1, "pc-1", printers) == []
+
+
+@pytest.mark.asyncio
+async def test_ok_result_deletes_job(gateway_db) -> None:
+    printers = [{"name": "Labels", "kind": "label", "enabled": True}]
+    await gateway.register(_station(1, "pc-1", printers))
+    job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={})
+    await _enqueue(gateway_db, company_id=1, printer_name="Labels", station_id=None, jobs=[job])
+
+    assert await gateway.record_result(1, job["id"], True, None) == "done"
+    assert await _job_row(gateway_db, job["id"]) is None
+    assert await gateway.record_result(2, "unknown", True, None) is None
+
+
+@pytest.mark.asyncio
+async def test_expired_jobs_are_not_resent(gateway_db) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={})
+    await _enqueue(gateway_db, company_id=1, printer_name="Labels", station_id=None, jobs=[job])
+    async with gateway_db() as session:
+        row = await session.get(PrintJob, job["id"])
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        await session.commit()
+
+    printers = [{"name": "Labels", "kind": "label", "enabled": True}]
+    await gateway.register(_station(1, "pc-1", printers))
+    assert await gateway.pending_payloads(1, "pc-1", printers) == []
+
+
+@pytest.mark.asyncio
+async def test_job_goes_to_one_of_two_matching_stations(gateway_db) -> None:
+    printers = [{"name": "Labels", "kind": "label", "enabled": True}]
+    first, second = FakeSocket(), FakeSocket()
+    await gateway.register(_station(1, "b-station", printers, second))
+    await gateway.register(_station(1, "a-station", printers, first))
+    job = build_print_job(template_id="label", printer_name="Labels", copies=1, data={})
+    _, delivered = await _enqueue(
+        gateway_db, company_id=1, printer_name="Labels", station_id=None, jobs=[job]
+    )
+
+    assert delivered == 1
+    assert len(first.sent) == 1
+    assert second.sent == []
+    row = await _job_row(gateway_db, job["id"])
+    assert row.assigned_station_id == "a-station"
+    assert await gateway.pending_payloads(1, "b-station", printers) == []
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,5 @@
 {
-  "version": "1.1.9",
+  "version": "1.1.10",
   "last_updated": "2026-11-22",
   "translations": {
     "common.loading": "Loading...",
@@ -1966,7 +1966,8 @@
     "products.allStations": "All matching stations",
     "products.printService": "Print service",
     "products.printBrowser": "Print in browser",
-    "products.noStation": "No label printer is connected. Jobs stay queued until the Print Service connects, or print in the browser.",
+    "products.noStation": "Failed to send labels to the Print Service. Try again or print in the browser.",
+    "print.queued": "Queued: will print when the Print Service connects.",
     "products.errors.load": "Failed to load products",
     "products.errors.print": "Failed to print labels",
     "products.errors.render": "Failed to prepare labels",

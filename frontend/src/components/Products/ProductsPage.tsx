@@ -912,13 +912,16 @@ export function ProductsPage() {
           setPrintHtml(await renderLabelsInBrowser(token, target));
           return;
         }
-        await printLabelsWithService(token, {
+        const result = await printLabelsWithService(token, {
           ...target,
           printerName: service?.printer_name ?? "",
           stationId: "",
           printerOverride: activePrefs.printer_name?.trim() ?? "",
           stations: stations?.stations ?? [],
         });
+        if (result.pending > 0) {
+          toast.info(t("print.queued", "Queued: will print when the Print Service connects."));
+        }
       } catch (err: unknown) {
         if (err instanceof ChooseLabelPrinterError) {
           setPrintError(t("products.choosePrinter", "Choose a connected label printer."));
